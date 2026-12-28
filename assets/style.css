@@ -360,6 +360,13 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
 .move-arrow-head-casing { fill: var(--paper); opacity: 0.5; }
 .move-arrow-head { fill: var(--ink); opacity: 0.5; }
 
+/* Coach warning / suggestion arrow (dashed, higher contrast) */
+.coach-arrow { z-index: 4; }
+.coach-arrow .move-arrow-casing { stroke: var(--paper); stroke-width: 0.135; opacity: 0.9; }
+.coach-arrow .move-arrow-line { stroke: var(--ink); stroke-width: 0.08; stroke-dasharray: 0.22 0.14; opacity: 0.95; }
+.coach-arrow .move-arrow-head-casing { fill: var(--paper); opacity: 0.9; }
+.coach-arrow .move-arrow-head { fill: var(--ink); opacity: 0.95; }
+
 /* Check */
 .square.in-check::before {
   content: "";
@@ -499,6 +506,14 @@ body:not(.animations-enabled) .spinner { animation-duration: 1.6s; }
 .bubble.tier-info { background: var(--white); border-color: var(--grey-500); font-size: 0.95rem; }
 .bubble.tier-success { background: var(--black); color: var(--white); border-width: 4px; }
 .bubble.tier-success .bubble-title { color: var(--white); }
+.bubble-actions { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
+.btn-inline {
+  min-height: 36px;
+  padding: 5px 12px;
+  font-size: 0.88rem;
+  border-width: 2px;
+  border-radius: 8px;
+}
 
 .coach-footer { margin-top: 14px; border-top: 2px solid var(--grey-300); padding-top: 12px; }
 
@@ -657,7 +672,30 @@ body:not(.animations-enabled) .spinner { animation-duration: 1.6s; }
   text-align: center;
 }
 .modal-card h2 { font-size: 1.35rem; }
-.result-text { font-size: 1.1rem; font-weight: 600; margin-bottom: 18px; }
+.result-text { font-size: 1.1rem; font-weight: 600; margin-bottom: 14px; }
+.result-moments {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+  text-align: left;
+}
+.moment-item {
+  border: 2px solid var(--black);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--grey-100);
+}
+.moment-label {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 2px;
+}
+.moment-body { font-size: 0.94rem; line-height: 1.35; margin: 0; }
+.moment-actions { margin-top: 8px; }
 .modal-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 
 .promo-choices {

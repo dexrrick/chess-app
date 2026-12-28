@@ -46,6 +46,14 @@ export const DIFFICULTIES = {
     blunderChance: 0.80,
     orderedMoves: 5
   },
+  club: {
+    label: 'Club',
+    skill: 2,
+    depth: 3,
+    movetimeMs: 320,
+    blunderChance: 0.35,
+    orderedMoves: 4
+  },
   casual: {
     label: 'Casual',
     skill: 6,
@@ -721,7 +729,7 @@ export class Engine {
         // Stockfish's Skill Level 0 is still surprisingly sharp for young
         // children.  Give Beginner an explicit, consistent chance to choose a
         // quiet legal move so it behaves gently in the normal WASM path too.
-        if (key === 'beginner' && Math.random() < preset.blunderChance) {
+        if ((key === 'beginner' || key === 'club') && Math.random() < preset.blunderChance) {
           return toMove(pickGentleMove(position.moves({ verbose: true }), parsed));
         }
         return parsed;
@@ -733,7 +741,7 @@ export class Engine {
     // Pocket Bot path (also the fallback when an engine answer was invalid).
     await sleep(key === 'beginner' ? 260 : 380);
     return pocketBotMove(position, {
-      depth: key === 'challenger' ? 3 : key === 'casual' ? 2 : 1,
+      depth: key === 'challenger' ? 3 : (key === 'casual' || key === 'club') ? 2 : 1,
       blunderChance: preset.blunderChance
     });
   }

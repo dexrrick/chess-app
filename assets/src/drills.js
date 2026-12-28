@@ -1503,3 +1503,33 @@ export function sanForMove(Chess, fen, { from, to, promotion }) {
     return null;
   }
 }
+
+/** Rebuild a full puzzle object from a persisted retry-queue FEN entry. */
+export function rebuildPuzzleFromFen(Chess, drillId, { fen, motif = null, baseId = null, level = 1 } = {}) {
+  if (!fen) return null;
+  if (drillId === 'mate-one') {
+    let mates;
+    try {
+      mates = mateMovesForFen(Chess, fen);
+    } catch {
+      return null;
+    }
+    if (!mates || mates.length === 0) return null;
+    const p = puzzleFromMate(fen, mates, level, motif || 'back-rank', Chess, baseId);
+    return { ...p, isRetry: true };
+  }
+
+  const template = {
+    id: baseId || `free-retry-${fen.split(' ')[0]}`,
+    fen,
+    difficulty: level,
+    procedural: true
+  };
+  const built = freePuzzleFromTemplate(Chess, template, 'w', level, false, null);
+  if (!built) return null;
+  return {
+    ...built,
+    ...(motif ? { motif } : {}),
+    isRetry: true
+  };
+}

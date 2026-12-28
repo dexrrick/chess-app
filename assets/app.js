@@ -13,9 +13,9 @@ import { pieceSvg, PIECE_NAMES, PIECE_VALUES } from './src/pieces.js';
 import { Engine, DIFFICULTIES, sleep } from './src/engine.js';
 import { classify, describeMove, describeHint, openingTip, evalText, phaseOf, resetCoachMemory } from './src/coach.js';
 import { analyzeMoveForCoach, analyzeHintMove } from './src/coach-analysis.js';
-import { DRILL_IDS, DRILL_LABELS, PuzzleScheduler, makePuzzle, isSolved } from './src/drills.js';
-import { emptyPracticeDrill, loadPracticeProgress, savePracticeProgress } from './src/practice/progress.js';
-import { resetPuzzleSession, firstAttempt, solvedProgress, revealedProgress } from './src/practice/controller.js';
+import { DRILL_IDS, DRILL_LABELS, FREE_PIECE_MOTIFS, MATE_VARIANTS, PuzzleScheduler, makePuzzle, rebuildPuzzleFromFen, isSolved } from './src/drills.js';
+import { emptyPracticeDrill, loadPracticeProgress, savePracticeProgress, todayKey } from './src/practice/progress.js';
+import { resetPuzzleSession, firstAttempt, solvedProgress, revealedProgress, enqueueRetry, popDueRetry } from './src/practice/controller.js';
 import { getPracticeHint, getWrongMoveFeedback, getSolvedFeedback, getRevealFeedback } from './src/practice/feedback.js';
 import { computeAdaptiveLevelTransition, selectNextPuzzle, recordMiss, recordSolve, recordReveal } from './src/practice/session.js';
 import { createBoard3DBridge } from './src/board3d/bridge.js';
@@ -108,12 +108,14 @@ mode: 'computer',          // 'computer' | 'human' | 'practice'
   legalTargets: [],          // [{to, capture}]
   lastMove: null,            // {from, to}
   hint: null,                // {from, to}
+  coachArrow: null,          // {from, to} warning or better move arrow
   cursor: 'e2',              // keyboard cursor square
 
   busy: false,               // engine thinking / animating
   gameOver: false,
   generation: 0,             // bumped by newGame(); async work compares against it
   history: [],               // { san, fenBefore, fenAfter, color, move }
+  gameReviews: [],           // coach review records for post-game Key Moments
   evalCp: 0,                 // centipawns, white's perspective
   evalFen: null,             // the position evalCp describes (null = unknown)
   started: false,
@@ -203,6 +205,7 @@ const dom = {};
 function cacheDom() {
   dom.board = $('#board');
   dom.moveArrow = $('#move-arrow');
+  dom.coachArrow = $('#coach-arrow');
   dom.alert = $('#alert-banner');
   dom.busy = $('#board-busy');
   dom.busyText = $('#busy-text');
@@ -236,6 +239,7 @@ dom.promotionDialog = $('#promotion-dialog');
   dom.resultDialog = $('#result-dialog');
   dom.resultTitle = $('#result-title');
   dom.resultText = $('#result-text');
+  dom.resultMoments = $('#result-moments');
   dom.puzzlePrompt = $('#puzzle-prompt');
   dom.drillGroup = $('#drill-group');
 }
@@ -300,17 +304,11 @@ function boardRows() {
  * be measured, and because the centres come from the same visual order the
  * squares are laid out in, it stays correct when the board is flipped.
  */
-function drawMoveArrow() {
-  const arrow = dom.moveArrow;
+function drawArrowOnSvg(arrow, move) {
   if (!arrow) return;
-
-  const move = state.lastMove;
   const order = visualOrder();
   const from = move ? order.indexOf(move.from) : -1;
   const to = move ? order.indexOf(move.to) : -1;
-  // NB: `hidden` is an HTMLElement property and SVGElement does not have it, so
-  // the attribute must be toggled directly — assigning `arrow.hidden` would only
-  // set a JS expando and style.css would still hide it.
   if (from === -1 || to === -1) {
     arrow.setAttribute('hidden', '');
     return;
@@ -327,14 +325,13 @@ function drawMoveArrow() {
   const ux = dx / len;
   const uy = dy / len;
 
-  const TAIL = 0.18;   // start the line clear of the piece that moved
-  const HEAD = 0.26;   // arrowhead length
-  const HALF = 0.155;  // arrowhead half-width (kept modest so the piece the
-                       // arrow points at stays readable through it)
+  const TAIL = 0.18;
+  const HEAD = 0.26;
+  const HALF = 0.155;
 
   const start = { x: a.x + ux * TAIL, y: a.y + uy * TAIL };
   const end = { x: b.x - ux * HEAD, y: b.y - uy * HEAD };
-  const nx = -uy;      // unit normal, for the head's two back corners
+  const nx = -uy;
   const ny = ux;
   const r = (n) => n.toFixed(3);
 
@@ -352,6 +349,12 @@ function drawMoveArrow() {
   ].join(' ');
   arrow.querySelector('.move-arrow-head').setAttribute('points', head);
   arrow.querySelector('.move-arrow-head-casing').setAttribute('points', head);
+}
+
+function drawMoveArrow() {
+  drawArrowOnSvg(dom.moveArrow, state.lastMove);
+  const coachTarget = state.coachArrow || (state.hint && state.hint.from && state.hint.to ? state.hint : null);
+  drawArrowOnSvg(dom.coachArrow, coachTarget);
 }
 
 /**
@@ -662,14 +665,18 @@ function renderPracticeProgress() {
   if (!active) return;
   const p = drillProgress();
   dom.practiceProgressTitle.textContent = `${DRILL_LABELS[state.drill]} — `;
-  dom.practiceProgressText.textContent = `${LEVEL_NAMES[state.drillLevel]} · Streak ${p.currentStreak} · ${p.solved} solved · ${p.solvedWithoutHint} without hints · Best ${p.bestStreak}`;
+  const totalPatterns = state.drill === 'mate-one' ? MATE_VARIANTS.length : FREE_PIECE_MOTIFS.length;
+  const daily = p.dailyDate === todayKey() ? (p.dailySolved || 0) : 0;
+  const mastered = Array.isArray(p.masteredMotifs) ? p.masteredMotifs.length : 0;
+  const retryTag = Array.isArray(p.retryQueue) && p.retryQueue.length ? ` · ${p.retryQueue.length} to retry` : '';
+  dom.practiceProgressText.textContent = `${LEVEL_NAMES[state.drillLevel]} · Streak ${p.currentStreak} · ${p.solved} solved · Today ${daily}/5 · Patterns ${mastered}/${totalPatterns}${retryTag} · Best ${p.bestStreak}`;
 }
 
 /* ========================================================================== */
 /*  Coach feed                                                                */
 /* ========================================================================== */
 
-function addBubble({ tier = 'info', title = '', text = '', move = '' }) {
+function addBubble({ tier = 'info', title = '', text = '', move = '', action = null }) {
   if (!state.coachOn && tier !== 'info') return;
   const div = document.createElement('div');
   div.className = `bubble tier-${tier}`;
@@ -678,6 +685,20 @@ function addBubble({ tier = 'info', title = '', text = '', move = '' }) {
   if (move) html += `<span class="bubble-move">${escapeHtml(move)}</span><br>`;
   html += `<span class="bubble-body">${formatMd(text)}</span>`;
   div.innerHTML = html;
+  if (action && action.label && typeof action.onClick === 'function') {
+    const actWrap = document.createElement('div');
+    actWrap.className = 'bubble-actions';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-inline';
+    btn.textContent = action.label;
+    btn.addEventListener('click', () => {
+      btn.disabled = true;
+      action.onClick();
+    });
+    actWrap.appendChild(btn);
+    div.appendChild(actWrap);
+  }
   dom.coachFeed.appendChild(div);
   while (dom.coachFeed.children.length > 40) {
     dom.coachFeed.removeChild(dom.coachFeed.firstChild);
@@ -790,6 +811,7 @@ async function attemptMove(from, to, promotion) {
 
   state.lastMove = { from: move.from, to: move.to };
   state.hint = null;
+  state.coachArrow = null;
   clearSelection();
   state.history.push({ san: move.san, fenBefore, fenAfter: state.chess.fen(), color: move.color, move });
 
@@ -1061,11 +1083,52 @@ async function coachReviewPlayedMove(move, fenBefore) {
       details,
       loss
     });
+
+    const ply = state.history.length;
+    state.gameReviews.push({
+      ply,
+      moveNumber: Math.ceil(ply / 2),
+      color: move.color,
+      san: move.san,
+      tier,
+      loss,
+      fenBefore,
+      text: msg.text,
+      betterMove: details.betterMove || null
+    });
+
+    let action = null;
+    if (tier === 'blunder' || tier === 'mistake') {
+      if (details.movedIntoDanger?.attackerSquare) {
+        state.coachArrow = { from: details.movedIntoDanger.attackerSquare, to: details.to };
+      } else if (details.leftHanging?.attackerSquare) {
+        state.coachArrow = { from: details.leftHanging.attackerSquare, to: details.leftHanging.square };
+      } else if (details.ignoredThreat?.attackerSquare) {
+        state.coachArrow = { from: details.ignoredThreat.attackerSquare, to: details.ignoredThreat.square };
+      } else if (details.betterMove?.from && details.betterMove?.to) {
+        state.coachArrow = { from: details.betterMove.from, to: details.betterMove.to };
+      } else {
+        state.coachArrow = null;
+      }
+      drawMoveArrow();
+
+      if (state.mode === 'computer' && move.color === state.playerColor) {
+        action = {
+          label: 'Undo & try again',
+          onClick: () => undo()
+        };
+      }
+    } else if (details.wasFork || details.wasPin || details.wasSkewer) {
+      state.coachArrow = null;
+      drawMoveArrow();
+    }
+
     addBubble({
       tier: TIERS_TO_CLASS(tier),
       title: `${msg.label} — ${colorName(move.color)}`,
       move: move.san,
-      text: msg.text
+      text: msg.text,
+      action
     });
   } catch {
     // Never let coaching break the game.
@@ -1255,7 +1318,86 @@ function finishGame() {
 
   dom.resultTitle.textContent = title;
   dom.resultText.textContent = text;
+  renderResultMoments();
   openDialog(dom.resultDialog, $('#result-again'));
+}
+
+const TIER_BEST_RANK = { brilliant: 0, best: 1, good: 2, okay: 3, inaccuracy: 4, mistake: 5, blunder: 6 };
+
+function renderResultMoments() {
+  const box = dom.resultMoments;
+  if (!box) return;
+  box.innerHTML = '';
+  if (state.mode === 'practice') { box.hidden = true; return; }
+  const relevant = state.mode === 'computer'
+    ? state.gameReviews.filter((r) => r.color === state.playerColor)
+    : state.gameReviews;
+  if (relevant.length === 0) { box.hidden = true; return; }
+
+  const bestPool = relevant.filter((r) => ['brilliant', 'best', 'good'].includes(r.tier));
+  bestPool.sort((a, b) => (TIER_BEST_RANK[a.tier] - TIER_BEST_RANK[b.tier]) || (a.loss - b.loss));
+  const best = bestPool[0] || null;
+
+  const lessonPool = relevant.filter((r) => ['blunder', 'mistake'].includes(r.tier));
+  lessonPool.sort((a, b) => (b.loss - a.loss) || (TIER_BEST_RANK[b.tier] - TIER_BEST_RANK[a.tier]));
+  const lesson = lessonPool[0] || null;
+
+  const items = [];
+  if (best) items.push({ kind: 'best', title: `Best move · Move ${best.moveNumber} (${best.san})`, text: best.text, moment: best });
+  if (lesson) items.push({ kind: 'lesson', title: `Biggest lesson · Move ${lesson.moveNumber} (${lesson.san})`, text: lesson.text, moment: lesson });
+
+  if (items.length === 0) { box.hidden = true; return; }
+  box.hidden = false;
+  for (const item of items) {
+    const card = document.createElement('div');
+    card.className = 'moment-item';
+    const lbl = document.createElement('span');
+    lbl.className = 'moment-label';
+    lbl.textContent = item.title;
+    const body = document.createElement('p');
+    body.className = 'moment-body';
+    body.textContent = item.text.replace(/\*\*/g, '');
+    card.appendChild(lbl);
+    card.appendChild(body);
+    if (item.kind === 'lesson' && item.moment.fenBefore) {
+      const actions = document.createElement('div');
+      actions.className = 'moment-actions';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-inline';
+      btn.textContent = 'Retry move';
+      btn.addEventListener('click', () => retryFromMoment(item.moment));
+      actions.appendChild(btn);
+      card.appendChild(actions);
+    }
+    box.appendChild(card);
+  }
+}
+
+function retryFromMoment(moment) {
+  if (!moment || !moment.fenBefore) return;
+  state.generation += 1;
+  closeDialog(dom.resultDialog);
+  state.chess = new state.Chess(moment.fenBefore);
+  state.gameOver = false;
+  state.busy = false;
+  state.selected = null;
+  state.legalTargets = [];
+  state.lastMove = null;
+  state.hint = null;
+  state.coachArrow = moment.betterMove ? { from: moment.betterMove.from, to: moment.betterMove.to } : null;
+  state.history = [];
+  state.gameReviews = [];
+  cacheEval(null, 0);
+  showBanner('');
+  addBubble({
+    tier: 'info',
+    title: `Retry · Move ${moment.moveNumber}`,
+    text: moment.betterMove?.san
+      ? `Earlier you played ${moment.san}. Try finding a stronger move — look at the dashed arrow (${moment.betterMove.san})!`
+      : `Earlier you played ${moment.san}. Can you find a safer move from here?`
+  });
+  renderAll();
 }
 
 /* ========================================================================== */
@@ -1272,9 +1414,12 @@ function newGame() {
   state.legalTargets = [];
   state.lastMove = null;
   state.hint = null;
+  state.coachArrow = null;
   state.cursor = 'e2';
   state.gameOver = false;
   state.history = [];
+  state.gameReviews = [];
+  if (dom.resultMoments) { dom.resultMoments.innerHTML = ''; dom.resultMoments.hidden = true; }
   state.solved = false;
   dom.btnNextPuzzle.hidden = true;
   state.misses = 0;
@@ -1360,12 +1505,31 @@ function bumpStreak(delta) {
 }
 
 function newPuzzle() {
+  dom.btnNextPuzzle.hidden = true;
+  state.coachArrow = null;
   const prog = drillProgress();
   if (prog && prog.currentLevel) {
     state.drillLevel = prog.currentLevel;
   }
   seedSchedulerForDrill(state.drill);
-  const selection = selectNextPuzzle({ Chess: state.Chess, drill: state.drill, level: state.drillLevel, seen: puzzleSeen, scheduler: puzzleScheduler, makePuzzle });
+
+  let selection = null;
+  let isRetry = false;
+  if (prog) {
+    const { due, retryQueue } = popDueRetry(prog);
+    prog.retryQueue = retryQueue;
+    savePracticeProgress(practiceProgress);
+    if (due) {
+      const rebuilt = rebuildPuzzleFromFen(state.Chess, state.drill, due);
+      if (rebuilt) {
+        selection = { puzzle: rebuilt, shouldRecord: false };
+        isRetry = true;
+      }
+    }
+  }
+  if (!selection) {
+    selection = selectNextPuzzle({ Chess: state.Chess, drill: state.drill, level: state.drillLevel, seen: puzzleSeen, scheduler: puzzleScheduler, makePuzzle });
+  }
   state.puzzle = selection.puzzle;
   const p = state.puzzle;
   if (!p) return;
@@ -1391,7 +1555,11 @@ function newPuzzle() {
   showBanner('');
   renderPuzzlePrompt();
   renderPracticeProgress();
-  addBubble({ tier: 'info', title: DRILL_LABELS[state.drill], text: p.goal });
+  addBubble({
+    tier: 'info',
+    title: isRetry ? `Rematch · ${DRILL_LABELS[state.drill]}` : DRILL_LABELS[state.drill],
+    text: isRetry ? `You saw this pattern earlier — can you spot it now? ${p.goal}` : p.goal
+  });
   renderAll();
   updateEngineDifficulty();
 }
@@ -1403,7 +1571,9 @@ function judgePuzzleMove(move, fenBefore) {
   if (!state.puzzleAttempted) { Object.assign(progress, firstAttempt(progress)); state.puzzleAttempted = true; savePracticeProgress(practiceProgress); }
 
   if (isSolved(state.Chess, p, fenBefore, state.chess, move)) {
-    Object.assign(progress, solvedProgress(progress, { usedHint: state.practiceHintStep > 0, misses: state.misses, level: state.drillLevel }));
+    const prevDaily = progress.dailyDate === todayKey() ? (progress.dailySolved || 0) : 0;
+    Object.assign(progress, solvedProgress(progress, { usedHint: state.practiceHintStep > 0, misses: state.misses, level: state.drillLevel, motif: p.motif, today: todayKey() }));
+    const hitDailyGoal = prevDaily < 5 && progress.dailySolved === 5;
     recordRecentBaseId(progress, p);
     bumpStreak(1);
     progress.currentLevel = state.drillLevel;
@@ -1416,6 +1586,9 @@ function judgePuzzleMove(move, fenBefore) {
     updateControls();
     const feedback = getSolvedFeedback(p, PIECE_NAMES[move.captured]);
     addBubble({ tier: 'success', ...feedback });
+    if (hitDailyGoal) {
+      addBubble({ tier: 'success', title: 'Daily goal complete!', text: 'Awesome work — you solved **5 puzzles** today!' });
+    }
     dom.btnNextPuzzle.hidden = false;
     recordSolve();
     return;
@@ -1459,6 +1632,7 @@ function revealPuzzleSolution() {
   if (!p || state.solved) return;
   const progress = drillProgress();
   Object.assign(progress, revealedProgress(progress, state.drillLevel));
+  Object.assign(progress, enqueueRetry(progress, p));
   recordRecentBaseId(progress, p);
   bumpStreak(0);   // solve streak does not survive giving up
   progress.currentLevel = state.drillLevel;
@@ -1511,6 +1685,8 @@ function undo() {
   state.gameOver = false;
   state.lastMove = null;
   state.hint = null;
+  state.coachArrow = null;
+  state.gameReviews = state.gameReviews.filter((r) => r.ply <= state.history.length);
   clearSelection();
   closeDialog(dom.resultDialog);
   showBanner('');
@@ -1646,7 +1822,7 @@ function bindSettings() {
       addBubble({
         tier: 'info',
         title: 'Difficulty',
-        text: `Computer set to **${DIFFICULTIES[state.difficulty].label}**. ${state.difficulty === 'challenger' ? 'Good luck — this one is tough!' : state.difficulty === 'beginner' ? 'This one is friendly and makes mistakes.' : 'A fair, solid opponent.'}`
+        text: `Computer set to **${DIFFICULTIES[state.difficulty].label}**. ${state.difficulty === 'challenger' ? 'Good luck — this one is tough!' : state.difficulty === 'beginner' ? 'This one is friendly and makes mistakes.' : state.difficulty === 'club' ? 'A balanced sparring partner — watches for tactics!' : 'A fair, solid opponent.'}`
       });
       renderCaptures();
     });

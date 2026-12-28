@@ -64,6 +64,13 @@
           <polygon class="move-arrow-head-casing" />
           <polygon class="move-arrow-head" />
         </svg>
+        <svg id="coach-arrow" class="move-arrow coach-arrow" viewBox="0 0 8 8"
+             preserveAspectRatio="none" aria-hidden="true" focusable="false" hidden>
+          <line class="move-arrow-casing" />
+          <line class="move-arrow-line" />
+          <polygon class="move-arrow-head-casing" />
+          <polygon class="move-arrow-head" />
+        </svg>
         <!-- Thinking / busy overlay -->
         <div id="board-busy" class="board-busy" hidden aria-hidden="true">
           <span class="spinner" aria-hidden="true"></span>
@@ -151,6 +158,10 @@
           <label class="seg">
             <input type="radio" name="difficulty" value="beginner" checked />
             <span><strong>Beginner</strong><small>Just learning</small></span>
+          </label>
+          <label class="seg">
+            <input type="radio" name="difficulty" value="club" />
+            <span><strong>Club</strong><small>Learning tactics</small></span>
           </label>
           <label class="seg">
             <input type="radio" name="difficulty" value="casual" />
@@ -242,6 +253,7 @@
   <div class="modal-card">
     <h2 id="result-title">Game over</h2>
     <p id="result-text" class="result-text"></p>
+    <div id="result-moments" class="result-moments" hidden></div>
     <div class="modal-actions">
       <button type="button" class="btn btn-primary" id="result-again">Play again</button>
       <button type="button" class="btn" id="result-close">Close</button>

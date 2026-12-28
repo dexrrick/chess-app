@@ -18,6 +18,7 @@ import {
   fallbackFreePiece,
   mateOnePuzzle,
   makePuzzle,
+  rebuildPuzzleFromFen,
   isSolved,
   isSquareDefended,
   hasImmediateRecapture,
@@ -25,8 +26,8 @@ import {
   levelForStreak,
   PuzzleScheduler
 } from './assets/src/drills.js';
-import { emptyPracticeDrill, emptyPracticeProgress, loadPracticeProgress, savePracticeProgress, PRACTICE_STORAGE_KEY } from './assets/src/practice/progress.js';
-import { resetPuzzleSession, firstAttempt, solvedProgress, revealedProgress } from './assets/src/practice/controller.js';
+import { emptyPracticeDrill, emptyPracticeProgress, loadPracticeProgress, savePracticeProgress, todayKey, PRACTICE_STORAGE_KEY } from './assets/src/practice/progress.js';
+import { resetPuzzleSession, firstAttempt, solvedProgress, revealedProgress, enqueueRetry, popDueRetry } from './assets/src/practice/controller.js';
 import { computeLevelTransition, computeAdaptiveLevelTransition, selectNextPuzzle, recordMiss, recordSolve, recordReveal } from './assets/src/practice/session.js';
 import { getPracticeHint, getWrongMoveFeedback, getSolvedFeedback, getRevealFeedback } from './assets/src/practice/feedback.js';
 
@@ -634,6 +635,71 @@ function hasLure(c) {
   const hyd = loadPracticeProgress(DRILL_IDS);
   check('loadPracticeProgress defaults missing recentBaseIds to []', Array.isArray(hyd.drills['free-piece'].recentBaseIds) && hyd.drills['free-piece'].recentBaseIds.length === 0);
   check('loadPracticeProgress preserves existing recentBaseIds', hyd.drills['mate-one'].recentBaseIds.join(',') === 'b1,b2');
+}
+
+/* ---- 20. Spaced repetition retry queue, rebuildPuzzleFromFen, daily goal & pattern mastery ---- */
+{
+  let prog = emptyPracticeDrill();
+  const sampleMate = {
+    fen: 'r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4',
+    motif: 'realistic-mate',
+    baseId: 'real-scholars-2',
+    level: 1
+  };
+  prog = enqueueRetry(prog, sampleMate);
+  check('enqueueRetry adds puzzle with dueAfter=4',
+    prog.retryQueue.length === 1 && prog.retryQueue[0].dueAfter === 4);
+  prog = enqueueRetry(prog, sampleMate);
+  check('enqueueRetry deduplicates identical FENs', prog.retryQueue.length === 1);
+
+  for (let i = 0; i < 3; i++) {
+    const res = popDueRetry(prog);
+    prog.retryQueue = res.retryQueue;
+    check(`popDueRetry tick ${i + 1} is not due yet`, res.due === null && prog.retryQueue[0].dueAfter === 3 - i);
+  }
+  const dueRes = popDueRetry(prog);
+  prog.retryQueue = dueRes.retryQueue;
+  check('popDueRetry returns the puzzle on the 4th call and removes it',
+    dueRes.due && dueRes.due.fen === sampleMate.fen && prog.retryQueue.length === 0);
+
+  const rebuiltMate = rebuildPuzzleFromFen(Chess, 'mate-one', dueRes.due);
+  check('rebuildPuzzleFromFen rebuilds mate-one puzzle with isRetry=true',
+    rebuiltMate && rebuiltMate.drill === 'mate-one' && rebuiltMate.isRetry === true && rebuiltMate.targetSan === 'Qxf7#',
+    JSON.stringify(rebuiltMate && { drill: rebuiltMate.drill, targetSan: rebuiltMate.targetSan, isRetry: rebuiltMate.isRetry }));
+
+  const fpFen = '6k1/5ppp/r7/1P6/8/8/8/6K1 w - - 0 1';
+  const rebuiltFp = rebuildPuzzleFromFen(Chess, 'free-piece', { fen: fpFen, motif: 'pawn-capture', baseId: 'fp-1', level: 1 });
+  check('rebuildPuzzleFromFen rebuilds free-piece puzzle with isRetry=true',
+    rebuiltFp && rebuiltFp.drill === 'free-piece' && rebuiltFp.isRetry === true && rebuiltFp.targetSan === 'bxa6',
+    JSON.stringify(rebuiltFp && { drill: rebuiltFp.drill, targetSan: rebuiltFp.targetSan, isRetry: rebuiltFp.isRetry }));
+
+  check('rebuildPuzzleFromFen returns null for invalid FEN',
+    rebuildPuzzleFromFen(Chess, 'mate-one', { fen: 'invalid' }) === null);
+
+  // dailySolved & masteredMotifs tracking
+  const today = todayKey();
+  let p = { ...emptyPracticeDrill(), dailyDate: '2020-01-01', dailySolved: 4, masteredMotifs: [] };
+  p = solvedProgress(p, { usedHint: false, misses: 0, level: 1, motif: 'arabian-mate', today });
+  check('solvedProgress resets dailySolved when date changes', p.dailyDate === today && p.dailySolved === 1);
+  check('solvedProgress records masteredMotifs', p.masteredMotifs.includes('arabian-mate'));
+  p = solvedProgress(p, { usedHint: false, misses: 0, level: 1, motif: 'arabian-mate', today });
+  check('solvedProgress increments dailySolved on same day and deduplicates motifs',
+    p.dailySolved === 2 && p.masteredMotifs.length === 1);
+
+  // loadPracticeProgress resets stale dailyDate
+  localStorage.setItem(PRACTICE_STORAGE_KEY, JSON.stringify({
+    drills: {
+      'free-piece': { dailyDate: '2020-01-01', dailySolved: 7, masteredMotifs: ['pawn-capture'], retryQueue: [sampleMate] },
+      'mate-one': { dailyDate: today, dailySolved: 3, masteredMotifs: ['back-rank'], retryQueue: [] }
+    }
+  }));
+  const loaded = loadPracticeProgress(DRILL_IDS);
+  check('loadPracticeProgress resets stale dailySolved to 0',
+    loaded.drills['free-piece'].dailyDate === today && loaded.drills['free-piece'].dailySolved === 0);
+  check('loadPracticeProgress preserves today dailySolved and masteredMotifs',
+    loaded.drills['mate-one'].dailySolved === 3 && loaded.drills['mate-one'].masteredMotifs[0] === 'back-rank');
+  check('loadPracticeProgress preserves retryQueue',
+    loaded.drills['free-piece'].retryQueue.length === 1);
 }
 
 console.log('\n========================================');

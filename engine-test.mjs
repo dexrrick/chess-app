@@ -294,13 +294,14 @@ function isLegal(chess, move) {
   engine.destroy();
 }
 
-/* ---- 8. the difficulty presets are untouched ---- */
+/* ---- 8. the difficulty presets are untouched (with Club bridge) ---- */
 {
-  check('three difficulty tiers are still defined',
-    Object.keys(DIFFICULTIES).length === 3, Object.keys(DIFFICULTIES).join(','));
-  check('challenger still searches deepest',
+  check('four difficulty tiers are defined',
+    Object.keys(DIFFICULTIES).length === 4, Object.keys(DIFFICULTIES).join(','));
+  check('depths increase from beginner to challenger',
     DIFFICULTIES.challenger.depth > DIFFICULTIES.casual.depth
-    && DIFFICULTIES.casual.depth > DIFFICULTIES.beginner.depth);
+    && DIFFICULTIES.casual.depth > DIFFICULTIES.club.depth
+    && DIFFICULTIES.club.depth > DIFFICULTIES.beginner.depth);
 }
 
 /* ---- 9. rankedMoves: MultiPV is set AND read back ---- */
