@@ -18,7 +18,7 @@
  * Request handling is same-origin only (CDN fallbacks are left to the network).
  */
 
-var VERSION = '1.6.0';
+var VERSION = '1.7.0';
 var CACHE = 'chessclub-v' + VERSION;
 
 var PRECACHE = [
@@ -29,6 +29,7 @@ var PRECACHE = [
   './src/pieces.js',
   './src/engine.js',
   './src/coach.js',
+  './src/coach-analysis.js',
   './src/drills.js',
   './src/practice/progress.js',
   './src/practice/controller.js',

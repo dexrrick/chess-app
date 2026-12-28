@@ -1,7 +1,16 @@
 export const PRACTICE_STORAGE_KEY = 'chessclub.practice.v1';
 
 export function emptyPracticeDrill() {
-  return { attempted: 0, solved: 0, solvedWithoutHint: 0, currentStreak: 0, bestStreak: 0, currentLevel: 1, recentResults: [] };
+  return {
+    attempted: 0,
+    solved: 0,
+    solvedWithoutHint: 0,
+    currentStreak: 0,
+    bestStreak: 0,
+    currentLevel: 1,
+    recentResults: [],
+    recentBaseIds: []
+  };
 }
 
 export function emptyPracticeProgress() {
@@ -18,6 +27,11 @@ export function loadPracticeProgress(drillIds) {
         merged.recentResults = [];
       } else {
         merged.recentResults = merged.recentResults.slice(-8);
+      }
+      if (!Array.isArray(merged.recentBaseIds)) {
+        merged.recentBaseIds = [];
+      } else {
+        merged.recentBaseIds = merged.recentBaseIds.slice(-24);
       }
       stored.drills[id] = merged;
     }

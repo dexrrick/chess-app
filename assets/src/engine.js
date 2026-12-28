@@ -600,6 +600,7 @@ export class Engine {
     this.kind = 'none';         // 'wasm' | 'asm' | 'pocket'
     this.fallbackReason = '';
     this.onStatus = deps.onStatus || (() => {});
+    this._analysisCache = new Map();
   }
 
   get isNative() {
@@ -737,40 +738,125 @@ export class Engine {
     });
   }
 
+  /** Return the cached analysis object for `fen`, or null if unavailable. */
+  getCachedAnalysis(fen) {
+    if (!fen || !this._analysisCache) return null;
+    return this._analysisCache.get(fen) || null;
+  }
+
+  #cacheAnalysis(entry) {
+    if (!entry || !entry.fen) return;
+    if (this._analysisCache.has(entry.fen)) {
+      this._analysisCache.delete(entry.fen);
+    }
+    this._analysisCache.set(entry.fen, entry);
+    if (this._analysisCache.size > 24) {
+      const oldest = this._analysisCache.keys().next().value;
+      this._analysisCache.delete(oldest);
+    }
+  }
+
   /**
-   * Evaluate a position. Returns centipawns from WHITE's point of view.
-   * Positive = White is better. Uses mate scores clamped to +/- 2000.
+   * Analyse a position and cache { fen, cp, mate, bestMove, pv }.
+   * `cp` and `mate` are always from WHITE's point of view.
+   * Positive = White is better. Mate scores are clamped to +/- 2000.
    */
-  async evaluate(chess, { depth = 10, timeoutMs = 2500 } = {}) {
+  async analyze(chess, { depth = 10, timeoutMs = 2500 } = {}) {
     const fen = chess.fen();
     const turn = chess.turn();
+    const position = this.Chess ? new this.Chess(fen) : chess;
+
     if (this.isNative && this.proc && this.proc.ready) {
       // Queued rather than cancelled: another caller (the opponent's reply
       // search) may be using the engine right now, and cancelling it would
       // resolve that caller with null and make the app play a random move.
-      const score = await this.proc.enqueue(async () => {
+      const native = await this.proc.enqueue(async () => {
         this.proc.send(`position fen ${fen}`);
         let mate = null;
         let cp = null;
-        await this.proc.go(`go depth ${depth}`, {
+        let pv = [];
+        const bestUci = await this.proc.go(`go depth ${depth}`, {
           timeoutMs,
-          onInfo: (kind, val) => {
+          onInfo: (kind, val, line) => {
             if (kind === 'cp') { cp = val; mate = null; }
             if (kind === 'mate') { mate = val; cp = null; }
+            const pvMatch = /\bpv\s+([a-h][1-8][a-h][1-8][qrbn]?(?:\s+[a-h][1-8][a-h][1-8][qrbn]?)*)/.exec(line || '');
+            if (pvMatch) pv = pvMatch[1].trim().split(/\s+/);
           }
         });
-        // Reported from the side-to-move's perspective; flipped by the caller.
-        if (mate !== null) {
-          return mate > 0 ? (2000 - Math.abs(mate) * 10) : (-2000 + Math.abs(mate) * 10);
-        }
-        return cp;
+        return { cp, mate, bestUci, pv };
       });
-      if (typeof score === 'number') {
-        return turn === 'w' ? score : -score;
+
+      if (native && (typeof native.cp === 'number' || typeof native.mate === 'number')) {
+        const mateWhite = native.mate === null ? null : (turn === 'w' ? native.mate : -native.mate);
+        let cpSide;
+        if (native.mate !== null) {
+          cpSide = native.mate > 0 ? (2000 - Math.abs(native.mate) * 10) : (-2000 + Math.abs(native.mate) * 10);
+        } else {
+          cpSide = native.cp;
+        }
+        const cpWhite = turn === 'w' ? cpSide : -cpSide;
+        const parsedBest = parseUci(native.bestUci || native.pv[0]);
+        const bestMove = parsedBest && legalCheck(position, parsedBest) ? parsedBest : null;
+        const entry = {
+          fen,
+          cp: cpWhite,
+          mate: mateWhite,
+          bestMove,
+          pv: Array.isArray(native.pv) ? native.pv : []
+        };
+        this.#cacheAnalysis(entry);
+        return entry;
       }
     }
-    // Heuristic fallback, also used when the engine gave nothing usable.
-    return evaluateBoard(chess);
+
+    // Heuristic / Pocket Bot fallback (also used when native engine gave nothing usable).
+    const cp = evaluateBoard(position);
+    let bestMove = null;
+    let mate = null;
+    try {
+      const legal = position.moves({ verbose: true });
+      let bestScore = -Infinity;
+      for (const m of legal) {
+        position.move({ from: m.from, to: m.to, promotion: m.promotion });
+        let score;
+        let isM1 = false;
+        if (position.isCheckmate()) {
+          score = 100000;
+          isM1 = true;
+        } else {
+          score = -negamax(position, 1, -Infinity, Infinity);
+        }
+        position.undo();
+        if (score > bestScore) {
+          bestScore = score;
+          bestMove = toMove(m);
+          mate = isM1 ? (turn === 'w' ? 1 : -1) : null;
+        }
+      }
+      position.load(fen);
+    } catch {
+      bestMove = null;
+    }
+
+    const entry = {
+      fen,
+      cp,
+      mate,
+      bestMove,
+      pv: bestMove ? [uciOf(bestMove)] : []
+    };
+    this.#cacheAnalysis(entry);
+    return entry;
+  }
+
+  /**
+   * Evaluate a position. Returns centipawns from WHITE's point of view.
+   * Positive = White is better. Uses mate scores clamped to +/- 2000.
+   */
+  async evaluate(chess, opts = {}) {
+    const res = await this.analyze(chess, opts);
+    return res.cp;
   }
 
   /**
@@ -839,10 +925,16 @@ export class Engine {
   destroy() {
     if (this.proc) this.proc.terminate();
     this.proc = null;
+    if (this._analysisCache) this._analysisCache.clear();
   }
 }
 
 /* ============================== helpers ================================== */
+
+function uciOf(move) {
+  if (!move) return '';
+  return `${move.from}${move.to}${move.promotion || ''}`;
+}
 
 function parseUci(uci) {
   if (!uci || uci === '(none)' || uci === '0000') return null;

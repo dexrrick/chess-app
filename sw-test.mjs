@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 const sw = fs.readFileSync('assets/sw.js', 'utf8');
 const assets = [...sw.matchAll(/'\.\/(.*?)'/g)].map((m) => m[1]).filter((p) => p && !p.includes('index.html') && !p.includes('style.css') && !p.includes('app.js'));
-const required = ['index.html', 'style.css', 'app.js', 'src/drills.js', 'src/practice/progress.js', 'src/practice/controller.js', 'src/practice/feedback.js', 'src/practice/session.js'];
+const required = ['index.html', 'style.css', 'app.js', 'src/coach-analysis.js', 'src/drills.js', 'src/practice/progress.js', 'src/practice/controller.js', 'src/practice/feedback.js', 'src/practice/session.js'];
 let failures = 0;
 for (const path of required) {
   const listed = sw.includes(`'./${path}'`);

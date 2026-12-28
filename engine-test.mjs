@@ -340,6 +340,39 @@ function isLegal(chess, move) {
   engine.destroy();
 }
 
+/* ---- 8. analyze() and getCachedAnalysis() cache { cp, bestMove, pv } ---- */
+{
+  const chess = new Chess();
+  const engine = await makeEngine(chess);
+  const w = engine.testWorker;
+  w.replyDelay = 10;
+
+  const analysis = await engine.analyze(chess, { depth: 3, timeoutMs: 2000 });
+  check('analyze returns numeric cp from White POV', typeof analysis.cp === 'number', String(analysis.cp));
+  check('analyze returns a legal bestMove', !!analysis.bestMove && isLegal(chess, analysis.bestMove), JSON.stringify(analysis.bestMove));
+  check('analyze returns a pv array', Array.isArray(analysis.pv), JSON.stringify(analysis.pv));
+
+  const cached = engine.getCachedAnalysis(chess.fen());
+  check('getCachedAnalysis returns the cached entry for the FEN', !!cached && cached.cp === analysis.cp);
+  check('getCachedAnalysis returns null for unknown FEN', engine.getCachedAnalysis('8/8/8/8/8/8/8/K6k w - - 0 1') === null);
+  engine.destroy();
+  check('destroy clears the analysis cache', engine.getCachedAnalysis(chess.fen()) === null);
+
+  // Pocket Bot fallback path
+  const pocketEngine = new Engine({ Chess, getChess: () => chess, onStatus: () => {} });
+  pocketEngine.kind = 'pocket';
+  const mateFen = 'r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4';
+  const matePos = new Chess(mateFen);
+  const fallbackAnalysis = await pocketEngine.analyze(matePos);
+  check('pocket analyze detects mate-in-1 bestMove',
+    fallbackAnalysis.bestMove && fallbackAnalysis.bestMove.from === 'h5' && fallbackAnalysis.bestMove.to === 'f7',
+    JSON.stringify(fallbackAnalysis.bestMove));
+  check('pocket analyze caches entry with pv',
+    Array.isArray(fallbackAnalysis.pv) && fallbackAnalysis.pv.length >= 1 &&
+    pocketEngine.getCachedAnalysis(mateFen) !== null);
+  pocketEngine.destroy();
+}
+
 console.log('\n========================================');
 console.log(failures === 0 ? '  ALL ENGINE TESTS PASSED' : `  ${failures} CHECK(S) FAILED`);
 console.log('========================================\n');

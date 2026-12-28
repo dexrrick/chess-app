@@ -11,7 +11,8 @@
 
 import { pieceSvg, PIECE_NAMES, PIECE_VALUES } from './src/pieces.js';
 import { Engine, DIFFICULTIES, sleep } from './src/engine.js';
-import { classify, describeMove, describeHint, openingTip, evalText, phaseOf } from './src/coach.js';
+import { classify, describeMove, describeHint, openingTip, evalText, phaseOf, resetCoachMemory } from './src/coach.js';
+import { analyzeMoveForCoach, analyzeHintMove } from './src/coach-analysis.js';
 import { DRILL_IDS, DRILL_LABELS, PuzzleScheduler, makePuzzle, isSolved } from './src/drills.js';
 import { emptyPracticeDrill, loadPracticeProgress, savePracticeProgress } from './src/practice/progress.js';
 import { resetPuzzleSession, firstAttempt, solvedProgress, revealedProgress } from './src/practice/controller.js';
@@ -1031,12 +1032,28 @@ async function coachReviewPlayedMove(move, fenBefore) {
   try {
     const { loss, after } = await bestMoveLoss(state.chess, move, fenBefore);
     if (isStale(generation)) return;
-    cacheEval(state.chess.fen(), after);
+    const fenAfter = state.chess.fen();
+    cacheEval(fenAfter, after);
     renderEval();
     if (!state.coachOn) return;
 
-    const details = collectMoveDetails(move, fenBefore);
-    const tier = classify(loss, loss <= 10, details);
+    const beforeAnalysis = state.engine.getCachedAnalysis?.(fenBefore) || null;
+    const afterAnalysis = state.engine.getCachedAnalysis?.(fenAfter) || null;
+    const details = analyzeMoveForCoach(state.Chess, {
+      fenBefore,
+      fenAfter,
+      move,
+      beforeAnalysis,
+      afterAnalysis,
+      history: state.history
+    });
+    const isBest = loss <= 10 || !!(
+      beforeAnalysis?.bestMove &&
+      beforeAnalysis.bestMove.from === move.from &&
+      beforeAnalysis.bestMove.to === move.to &&
+      (!beforeAnalysis.bestMove.promotion || beforeAnalysis.bestMove.promotion === move.promotion)
+    );
+    const tier = classify(loss, isBest, details);
     const msg = describeMove({
       tier,
       san: move.san,
@@ -1075,68 +1092,6 @@ function TIERS_TO_CLASS(tier) {
   }
 }
 
-/** Gather simple board facts that make advice concrete. */
-function collectMoveDetails(move, fenBefore) {
-  const chess = state.chess;
-  const details = {
-    to: move.to,
-    from: move.from,
-    wasCapture: !!move.captured,
-    capturedPiece: move.captured || null,
-    capturedValue: move.captured ? PIECE_VALUES[move.captured] : 0,
-    wasCheck: /\+|#/.test(move.san),
-    wasCastle: move.flags.includes('k') || move.flags.includes('q'),
-    wasPromotion: !!move.promotion,
-    isDevelopment: !move.captured && (move.piece === 'n' || move.piece === 'b') &&
-      HOME_RANK_FOR(move.color).includes(move.from)
-  };
-
-  // Was a piece left hanging? (i.e. opponent can capture for free)
-  const probes = chess.moves({ verbose: true });
-  const best = probes.sort((a, b) => (a.captured ? PIECE_VALUES[a.captured] : 0) -
-    (b.captured ? PIECE_VALUES[b.captured] : 0)).pop();
-  if (best && best.captured) {
-    details.opponentBestReplyIsCapture = true;
-    details.hungPiece = best.captured;
-    details.hungSquare = best.to;
-  }
-
-  // Are we losing material after the move (a very rough "is it hanging" test)?
-  details.losesMaterial = details.opponentBestReplyIsCapture &&
-    (PIECE_VALUES[best.captured] || 0) >= 3;
-
-  details.kingExposed = isKingExposed(move.color);
-  details.wasFork = move.piece === 'n' && details.wasCheck;
-
-  return details;
-}
-
-function HOME_RANK_FOR(color) {
-  return color === 'w'
-    ? ['a1', 'b1', 'c1', 'd1', 'e1', 'f1', 'g1', 'h1']
-    : ['a8', 'b8', 'c8', 'd8', 'e8', 'f8', 'g8', 'h8'];
-}
-
-/** Rough king-safety test: is the king off its back rank with few pawns nearby? */
-function isKingExposed(color) {
-  const board = state.chess.board();
-  const kingSq = findKing(board, color);
-  if (!kingSq) return false;
-  const fileIdx = FILES.indexOf(kingSq[0]);
-  const rankIdx = RANKS.indexOf(kingSq[1]);
-  let friends = 0;
-  for (let dr = -1; dr <= 1; dr++) {
-    for (let df = -1; df <= 1; df++) {
-      if (dr === 0 && df === 0) continue;
-      const r = rankIdx + dr;
-      const f = fileIdx + df;
-      if (r < 0 || r > 7 || f < 0 || f > 7) continue;
-      const sq = board[r][f];
-      if (sq && sq.color === color && sq.type === 'p') friends++;
-    }
-  }
-  return friends === 0;
-}
 
 /* ========================================================================== */
 /*  Computer move                                                             */
@@ -1330,6 +1285,7 @@ state.busy = false;
   state.flipped = state.mode === 'computer' && state.playerColor === 'b';
 
   dom.coachFeed.innerHTML = '';
+  resetCoachMemory();
   closeDialog(dom.resultDialog);
   closeDialog(dom.promotionDialog);
   dom.moveList.innerHTML = '';
@@ -1369,6 +1325,20 @@ const LEVEL_NAMES = { 1: 'easy', 2: 'hard', 3: 'expert' };
 const practiceProgress = loadPracticeProgress(DRILL_IDS);
 function drillProgress(id = state.drill) { return practiceProgress.drills[id]; }
 
+function seedSchedulerForDrill(drillId = state.drill) {
+  const prog = drillProgress(drillId);
+  const bases = Array.isArray(prog?.recentBaseIds) ? prog.recentBaseIds : [];
+  puzzleScheduler.usedBases = new Set(bases);
+}
+
+function recordRecentBaseId(progress, puzzle) {
+  if (!progress || !puzzle?.baseId) return;
+  const list = Array.isArray(progress.recentBaseIds) ? progress.recentBaseIds : [];
+  if (!list.includes(puzzle.baseId)) {
+    progress.recentBaseIds = [...list, puzzle.baseId].slice(-24);
+  }
+}
+
 /** Move the solve streak and, when it crosses a level threshold, level up the
  *  puzzle difficulty and announce it. Streak is session-only on purpose. */
 function bumpStreak(delta) {
@@ -1394,6 +1364,7 @@ function newPuzzle() {
   if (prog && prog.currentLevel) {
     state.drillLevel = prog.currentLevel;
   }
+  seedSchedulerForDrill(state.drill);
   const selection = selectNextPuzzle({ Chess: state.Chess, drill: state.drill, level: state.drillLevel, seen: puzzleSeen, scheduler: puzzleScheduler, makePuzzle });
   state.puzzle = selection.puzzle;
   const p = state.puzzle;
@@ -1433,6 +1404,7 @@ function judgePuzzleMove(move, fenBefore) {
 
   if (isSolved(state.Chess, p, fenBefore, state.chess, move)) {
     Object.assign(progress, solvedProgress(progress, { usedHint: state.practiceHintStep > 0, misses: state.misses, level: state.drillLevel }));
+    recordRecentBaseId(progress, p);
     bumpStreak(1);
     progress.currentLevel = state.drillLevel;
     savePracticeProgress(practiceProgress);
@@ -1449,8 +1421,19 @@ function judgePuzzleMove(move, fenBefore) {
     return;
   }
 
-  // Wrong idea: capture whether this move gave check before undoing, so feedback is accurate.
+  // Wrong idea: gather accurate details BEFORE undoing.
   const givesCheck = state.chess.isCheck();
+  const escapeReply = p.drill === 'mate-one' && givesCheck ? (state.chess.moves()[0] || null) : null;
+  let recapturer = null;
+  let smallerPrize = false;
+  if (p.drill === 'free-piece' && move.captured) {
+    const recap = state.chess.moves({ verbose: true }).find((r) => r.captured && r.to === move.to);
+    if (recap) {
+      recapturer = { piece: PIECE_NAMES[recap.piece], square: recap.from };
+    } else if (p.needBest && PIECE_VALUES[move.captured] < p.bestValue) {
+      smallerPrize = true;
+    }
+  }
   const miss = recordMiss(state.misses);
   state.misses = miss.misses;
   state.chess.undo();
@@ -1459,13 +1442,15 @@ function judgePuzzleMove(move, fenBefore) {
   state.lastMove = last ? { from: last.move.from, to: last.move.to } : null;
 
   if (miss.reveal) {
+    renderAll();
+    revealPuzzleSolution();
     return;
   }
   renderAll();
   addBubble({
     tier: 'info',
     title: 'Not quite',
-    text: getWrongMoveFeedback(p, { givesCheck, captured: !!move.captured })
+    text: getWrongMoveFeedback(p, { givesCheck, captured: !!move.captured, smallerPrize, recapturer, escapeReply })
   });
 }
 
@@ -1474,6 +1459,7 @@ function revealPuzzleSolution() {
   if (!p || state.solved) return;
   const progress = drillProgress();
   Object.assign(progress, revealedProgress(progress, state.drillLevel));
+  recordRecentBaseId(progress, p);
   bumpStreak(0);   // solve streak does not survive giving up
   progress.currentLevel = state.drillLevel;
   recordReveal();
@@ -1493,8 +1479,17 @@ function revealPuzzleSolution() {
     if (m.captured) sfx.capture();
     state.solved = true;
     showBanner('Here is how!', 'good');
-    renderPuzzlePrompt();
-    updateControls();
+    renderAll();
+    board3d?.animateMove({
+      from: m.from,
+      to: m.to,
+      promotion: m.promotion,
+      captured: m.captured,
+      flags: m.flags,
+      color: m.color,
+      piece: m.piece,
+      san: m.san
+    }, state.chess.fen());
     addBubble({ tier: 'success', title: 'Solution', move: m.san, text: getRevealFeedback(p) });
     dom.btnNextPuzzle.hidden = false;
   } catch {
@@ -1573,7 +1568,7 @@ async function hint() {
       const m = moves[0];
       state.hint = { from: m.from, to: m.to };
       const san = sanFor(m);
-      const details = hintDetailsFor(m);
+      const details = analyzeHintMove(state.Chess, state.chess.fen(), m);
       addBubble({
         tier: 'info',
         title: 'Hint',
@@ -1600,26 +1595,6 @@ function sanFor(uciMove) {
   }
 }
 
-/** Board facts for a hint, so the coach explains its purpose rather than only
- * naming two squares. The clone keeps the live game completely untouched. */
-function hintDetailsFor(uciMove) {
-  try {
-    const clone = new state.Chess(state.chess.fen());
-    const move = clone.move({ from: uciMove.from, to: uciMove.to, promotion: uciMove.promotion || 'q' });
-    if (!move) return {};
-    return {
-      piece: move.piece,
-      wasCapture: !!move.captured,
-      capturedPiece: move.captured || null,
-      wasCheck: /[+#]/.test(move.san),
-      wasCastle: move.flags.includes('k') || move.flags.includes('q'),
-      isDevelopment: !move.captured && (move.piece === 'n' || move.piece === 'b') &&
-        HOME_RANK_FOR(move.color).includes(move.from)
-    };
-  } catch {
-    return {};
-  }
-}
 
 function flip() {
   state.flipped = !state.flipped;
@@ -1865,6 +1840,11 @@ async function boot() {
   dom.btnResetPractice.addEventListener('click', () => {
     if (!confirm('Reset Practice progress for both drills?')) return;
     practiceProgress.drills = { 'free-piece': emptyPracticeDrill(), 'mate-one': emptyPracticeDrill() };
+    puzzleSeen.clear();
+    puzzleScheduler.used.clear();
+    puzzleScheduler.usedBases.clear();
+    puzzleScheduler.recent = [];
+    puzzleScheduler.motifCounts.clear();
     savePracticeProgress(practiceProgress);
     renderPracticeProgress();
   });

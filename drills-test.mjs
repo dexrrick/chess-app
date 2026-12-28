@@ -573,6 +573,69 @@ function hasLure(c) {
   check('revealedProgress resets currentStreak to 0', drillProg.currentStreak === 0);
 }
 
+/* ---- 19. Non-spoiler captions, baseId diversity, pinned defenders, 16 mate families, rich feedback ---- */
+{
+  const fpSched = new PuzzleScheduler();
+  const fpSeen = new Set();
+  const baseIds = new Set();
+  let spoilerCount = 0;
+  let totalFp = 0;
+  for (let i = 0; i < 30; i++) {
+    const p = freePiecePuzzle(Chess, { rng: lcg(7000 + i), seen: fpSeen, level: 2, scheduler: fpSched });
+    if (!p) continue;
+    totalFp++;
+    if (p.baseId) baseIds.add(p.baseId);
+    if (p.caption.includes(p.targetSquare)) spoilerCount++;
+    fpSched.record(p);
+  }
+  check('free-piece captions never spoil the target square', spoilerCount === 0, `spoilers=${spoilerCount}/${totalFp}`);
+  check('30 consecutive free-piece puzzles have zero repeated baseIds', baseIds.size === totalFp, `unique=${baseIds.size}/${totalFp}`);
+
+  // Pinned-defender puzzle check
+  const pinFen = '4k3/4p3/3n4/8/1B6/8/5PPP/4R1K1 w - - 0 1';
+  const pinChess = new Chess(pinFen);
+  const pinMoves = findHangingCaptures(Chess, pinChess);
+  check('pinned-defender position has legal free capture Bxd6', pinMoves.some((m) => m.san === 'Bxd6'), JSON.stringify(pinMoves));
+
+  // Verify ALL 16 mate-in-1 families generate valid, legal unique-at-L2 mates
+  const mSched = new PuzzleScheduler();
+  const mSeen = new Set();
+  const seenMotifs = new Set();
+  const t0 = Date.now();
+  for (let i = 0; i < 32; i++) {
+    const p = mateOnePuzzle(Chess, { rng: lcg(8000 + i), seen: mSeen, level: 2, scheduler: mSched });
+    if (!p) continue;
+    seenMotifs.add(p.motif);
+    mSched.record(p);
+    const c = new Chess(p.fen);
+    const m = c.move(p.targetSan);
+    check(`32-mate rotation #${i} (${p.motif}) mates cleanly`, !!m && c.isCheckmate(), p.targetSan);
+  }
+  const elapsed = Date.now() - t0;
+  check('32 rotated L2 mate puzzles cover all 16 mating families', seenMotifs.size === 16, `count=${seenMotifs.size}: ${[...seenMotifs].join(',')}`);
+  check('32 rotated L2 mate puzzles generate quickly (< 5000ms)', elapsed < 5000, `${elapsed}ms`);
+
+  // Rich wrong-move feedback (backward-compatible defaults checked in section 17)
+  const spMsg = getWrongMoveFeedback({ drill: 'free-piece' }, { givesCheck: false, captured: true, smallerPrize: true });
+  check('smallerPrize gives upgrade hint', /bigger/i.test(spMsg), spMsg);
+  const rcMsg = getWrongMoveFeedback({ drill: 'free-piece' }, { givesCheck: false, captured: true, recapturer: { piece: 'queen', square: 'd8' } });
+  check('recapturer names piece and square', /queen/i.test(rcMsg) && /d8/.test(rcMsg), rcMsg);
+  const esMsg = getWrongMoveFeedback({ drill: 'mate-one' }, { givesCheck: true, captured: false, escapeReply: 'Kg8' });
+  check('escapeReply names the king escape', /Kg8/.test(esMsg), esMsg);
+
+  // recentBaseIds hydration
+  const legacyNoBase = {
+    drills: {
+      'free-piece': { attempted: 3, solved: 2, solvedWithoutHint: 2, currentStreak: 2, bestStreak: 2, currentLevel: 1, recentResults: [] },
+      'mate-one': { attempted: 1, solved: 1, solvedWithoutHint: 1, currentStreak: 1, bestStreak: 1, currentLevel: 1, recentResults: [], recentBaseIds: ['b1', 'b2'] }
+    }
+  };
+  localStorage.setItem(PRACTICE_STORAGE_KEY, JSON.stringify(legacyNoBase));
+  const hyd = loadPracticeProgress(DRILL_IDS);
+  check('loadPracticeProgress defaults missing recentBaseIds to []', Array.isArray(hyd.drills['free-piece'].recentBaseIds) && hyd.drills['free-piece'].recentBaseIds.length === 0);
+  check('loadPracticeProgress preserves existing recentBaseIds', hyd.drills['mate-one'].recentBaseIds.join(',') === 'b1,b2');
+}
+
 console.log('\n========================================');
 console.log(failures === 0 ? '  ALL DRILL TESTS PASSED' : `  ${failures} CHECK(S) FAILED`);
 console.log('========================================\n');
