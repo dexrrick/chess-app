@@ -136,6 +136,73 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
   margin: 0;
 }
 
+.practice-hud {
+  border: var(--border-w) solid var(--black);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  background: var(--white);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+}
+.practice-hud-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.practice-hud-title {
+  font-weight: 900;
+  font-size: 0.96rem;
+  margin-right: auto;
+}
+.practice-daily {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.85rem;
+  font-weight: 800;
+  color: var(--grey-700);
+}
+.daily-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.daily-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--black);
+  background: var(--white);
+  display: inline-block;
+}
+.daily-dot.filled {
+  background: var(--black);
+}
+.practice-hud-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.hud-chip {
+  font-size: 0.82rem;
+  font-weight: 700;
+  padding: 3px 9px;
+  border: 2px solid var(--grey-300);
+  border-radius: 999px;
+  background: var(--grey-100);
+  color: var(--black);
+  white-space: nowrap;
+}
+.practice-reset-btn {
+  min-height: 36px;
+  padding: 4px 10px;
+  font-size: 0.82rem;
+  border-width: 2px;
+}
+
 /* ------------------------------- Layout --------------------------------- */
 .app-main {
   display: grid;
@@ -154,7 +221,8 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
    controls beneath it. */
 .board-region > .player-bar,
 .board-region > .action-row,
-.board-region > .move-list-box {
+.board-region > .move-list-box,
+.board-region > .practice-hud {
   width: var(--board-fit, min(100%, var(--board-max)));
 }
 
@@ -209,6 +277,20 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
   white-space: nowrap;
   max-width: 55%;
   direction: rtl;
+}
+.player-advantage {
+  flex: 0 0 auto;
+  font-size: 0.85rem;
+  font-weight: 900;
+  padding: 2px 7px;
+  border: 2px solid var(--black);
+  border-radius: 999px;
+  background: var(--grey-100);
+  color: var(--black);
+  line-height: 1.2;
+}
+.player-captures:empty + .player-advantage {
+  margin-left: auto;
 }
 
 /* ------------------------------- Board ---------------------------------- */
@@ -456,10 +538,25 @@ body:not(.animations-enabled) .spinner { animation-duration: 1.6s; }
   background: var(--white);
 }
 .panel-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   font-size: 1.2rem;
   border-bottom: 2px solid var(--grey-300);
   padding-bottom: 8px;
   margin-bottom: 12px;
+}
+.opening-tag {
+  margin-left: auto;
+  font-size: 0.78rem;
+  font-weight: 800;
+  padding: 2px 9px;
+  border: 2px solid var(--black);
+  border-radius: 999px;
+  background: var(--grey-100);
+  color: var(--black);
+  line-height: 1.25;
 }
 
 /* ------------------------------- Coach ---------------------------------- */
@@ -516,6 +613,17 @@ body:not(.animations-enabled) .spinner { animation-duration: 1.6s; }
 }
 
 .coach-footer { margin-top: 14px; border-top: 2px solid var(--grey-300); padding-top: 12px; }
+.coach-footer-actions {
+  margin-top: 10px;
+  display: flex;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.coach-footer-actions .btn {
+  width: 100%;
+  min-height: var(--tap);
+}
 
 .eval-meter { display: flex; flex-direction: column; gap: 6px; }
 .eval-track {
@@ -548,6 +656,12 @@ body:not(.animations-enabled) .spinner { animation-duration: 1.6s; }
 
 .segmented { display: flex; gap: 8px; flex-wrap: wrap; }
 .segmented-vertical { flex-direction: column; }
+.segmented-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.segmented-grid .seg > span { height: 100%; }
 
 .seg { flex: 1 1 auto; min-width: 0; }
 .seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
@@ -755,7 +869,8 @@ body:not(.animations-enabled) .spinner { animation-duration: 1.6s; }
   }
   .board-region > .player-bar,
   .board-region > .action-row,
-  .board-region > .move-list-box {
+  .board-region > .move-list-box,
+  .board-region > .practice-hud {
     width: 100%;
   }
   .square { border-width: 1px; }

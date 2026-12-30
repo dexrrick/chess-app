@@ -11,7 +11,9 @@
 
 import { pieceSvg, PIECE_NAMES, PIECE_VALUES } from './src/pieces.js';
 import { Engine, DIFFICULTIES, sleep } from './src/engine.js';
-import { classify, describeMove, describeHint, openingTip, evalText, phaseOf, resetCoachMemory } from './src/coach.js';
+import { classify, describeMove, describeHint, openingTip, evalText, phaseOf, materialCount, resetCoachMemory } from './src/coach.js';
+import { matchOpening } from './src/openings.js';
+import { loadMistakes, saveMistakes, recordMistake, removeMistake } from './src/mistakes.js';
 import { analyzeMoveForCoach, analyzeHintMove } from './src/coach-analysis.js';
 import { DRILL_IDS, DRILL_LABELS, FREE_PIECE_MOTIFS, MATE_VARIANTS, PuzzleScheduler, makePuzzle, rebuildPuzzleFromFen, isSolved } from './src/drills.js';
 import { emptyPracticeDrill, loadPracticeProgress, savePracticeProgress, todayKey } from './src/practice/progress.js';
@@ -116,6 +118,8 @@ mode: 'computer',          // 'computer' | 'human' | 'practice'
   generation: 0,             // bumped by newGame(); async work compares against it
   history: [],               // { san, fenBefore, fenAfter, color, move }
   gameReviews: [],           // coach review records for post-game Key Moments
+  openingName: null,         // currently recognized opening name
+  mistakeReview: null,       // { items, index, misses, solved } while drilling saved mistakes
   evalCp: 0,                 // centipawns, white's perspective
   evalFen: null,             // the position evalCp describes (null = unknown)
   started: false,
@@ -220,6 +224,11 @@ function cacheDom() {
   dom.playerBottomName = $('#player-bottom-name');
   dom.playerTopCaptures = $('#player-top-captures');
   dom.playerBottomCaptures = $('#player-bottom-captures');
+  dom.playerTopAdvantage = $('#player-top-advantage');
+  dom.playerBottomAdvantage = $('#player-bottom-advantage');
+  dom.openingTag = $('#opening-tag');
+  dom.mistakesBar = $('#mistakes-bar');
+  dom.btnReviewMistakes = $('#btn-review-mistakes');
   dom.btnNew = $('#btn-new');
   dom.btnUndo = $('#btn-undo');
   dom.btnHint = $('#btn-hint');
@@ -227,6 +236,9 @@ function cacheDom() {
   dom.practiceProgress = $('#practice-progress');
   dom.practiceProgressTitle = $('#practice-progress-title');
   dom.practiceProgressText = $('#practice-progress-text');
+  dom.practiceDailyLabel = $('#practice-daily-label');
+  dom.practiceDailyDots = $('#practice-daily-dots');
+  dom.practiceHudChips = $('#practice-hud-chips');
   dom.btnResetPractice = $('#btn-reset-practice');
   dom.btnFlip = $('#btn-flip');
   dom.btnResign = $('#btn-resign');
@@ -508,7 +520,13 @@ const order = { q: 0, r: 1, b: 2, n: 3, p: 4 };
 
 // Determine who sits at the top.
   let topColor, bottomColor, topName, bottomName;
-  if (state.mode === 'practice') {
+  if (state.mistakeReview) {
+    const item = state.mistakeReview.items[state.mistakeReview.index];
+    bottomColor = item?.color || 'w';
+    topColor = otherColor(bottomColor);
+    topName = 'Review';
+    bottomName = 'You';
+  } else if (state.mode === 'practice') {
     // Every puzzle is oriented with its solving side at the bottom.
     bottomColor = state.puzzle?.sideToMove || 'w';
     topColor = otherColor(bottomColor);
@@ -545,6 +563,31 @@ const order = { q: 0, r: 1, b: 2, n: 3, p: 4 };
     .map((t) => pieceSvg(t, otherColor(topColor))).join('');
   dom.playerBottomCaptures.innerHTML = bottomCaptures.sort((a, b) => order[a] - order[b])
     .map((t) => pieceSvg(t, otherColor(bottomColor))).join('');
+
+  if (dom.playerTopAdvantage && dom.playerBottomAdvantage) {
+    if (state.mode === 'practice' || state.mistakeReview) {
+      dom.playerTopAdvantage.hidden = true;
+      dom.playerBottomAdvantage.hidden = true;
+    } else {
+      const mat = materialCount(state.chess);
+      const topDiff = mat[topColor] - mat[bottomColor];
+      if (topDiff > 0) {
+        dom.playerTopAdvantage.textContent = `+${topDiff}`;
+        dom.playerTopAdvantage.setAttribute('aria-label', `${topDiff} points ahead`);
+        dom.playerTopAdvantage.hidden = false;
+        dom.playerBottomAdvantage.hidden = true;
+      } else if (topDiff < 0) {
+        const adv = -topDiff;
+        dom.playerBottomAdvantage.textContent = `+${adv}`;
+        dom.playerBottomAdvantage.setAttribute('aria-label', `${adv} points ahead`);
+        dom.playerBottomAdvantage.hidden = false;
+        dom.playerTopAdvantage.hidden = true;
+      } else {
+        dom.playerTopAdvantage.hidden = true;
+        dom.playerBottomAdvantage.hidden = true;
+      }
+    }
+  }
 }
 
 function renderMoveList() {
@@ -615,21 +658,33 @@ function setBusy(isBusy, text = 'Thinking…') {
 function updateControls() {
   const turn = state.chess.turn();
   const practice = state.mode === 'practice';
-  const myTurn = state.mode === 'computer'
-    ? turn === state.playerColor
-    : true;
-  dom.btnUndo.disabled = state.history.length === 0 || state.busy || practice;
-  dom.btnHint.disabled = state.busy || state.gameOver || !myTurn || (practice && state.solved);
-  dom.btnResign.disabled = state.gameOver || state.busy || practice;
-  dom.btnFlip.disabled = practice;
+  const reviewing = !!state.mistakeReview;
+  const myTurn = reviewing
+    ? true
+    : (state.mode === 'computer' ? turn === state.playerColor : true);
+  dom.btnUndo.disabled = state.history.length === 0 || state.busy || practice || reviewing;
+  dom.btnHint.disabled = state.busy || state.gameOver || !myTurn || (practice && state.solved) || (reviewing && state.mistakeReview.solved);
+  dom.btnResign.disabled = state.gameOver || state.busy || practice || reviewing;
+  dom.btnFlip.disabled = practice || reviewing;
   dom.btnNew.disabled = false;
-  dom.btnNew.textContent = practice ? 'New Puzzle' : 'New Game';
-  if (!practice) dom.btnNextPuzzle.hidden = true;
+  dom.btnNew.textContent = reviewing ? 'Exit Review' : (practice ? 'New Puzzle' : 'New Game');
+  if (!practice && !reviewing) dom.btnNextPuzzle.hidden = true;
 }
 
 function renderPuzzlePrompt() {
   const el = dom.puzzlePrompt;
   if (!el) return;
+  if (state.mistakeReview) {
+    const mr = state.mistakeReview;
+    const item = mr.items[mr.index];
+    el.hidden = false;
+    if (mr.solved) {
+      el.textContent = `✓ Mistake ${mr.index + 1}/${mr.items.length} complete — click Next to continue.`;
+    } else {
+      el.textContent = `Mistake ${mr.index + 1}/${mr.items.length} · Move ${item?.moveNumber || 1}: find the stronger move!`;
+    }
+    return;
+  }
   if (state.mode !== 'practice') {
     el.hidden = true;
     el.textContent = '';
@@ -660,16 +715,70 @@ function renderAll() {
 
 function renderPracticeProgress() {
   if (!dom.practiceProgress) return;
-  const active = state.mode === 'practice';
+  const active = state.mode === 'practice' && !state.mistakeReview;
   dom.practiceProgress.hidden = !active;
   if (!active) return;
   const p = drillProgress();
-  dom.practiceProgressTitle.textContent = `${DRILL_LABELS[state.drill]} — `;
   const totalPatterns = state.drill === 'mate-one' ? MATE_VARIANTS.length : FREE_PIECE_MOTIFS.length;
   const daily = p.dailyDate === todayKey() ? (p.dailySolved || 0) : 0;
   const mastered = Array.isArray(p.masteredMotifs) ? p.masteredMotifs.length : 0;
-  const retryTag = Array.isArray(p.retryQueue) && p.retryQueue.length ? ` · ${p.retryQueue.length} to retry` : '';
+  const retryCount = Array.isArray(p.retryQueue) ? p.retryQueue.length : 0;
+  const retryTag = retryCount ? ` · ${retryCount} to retry` : '';
+  dom.practiceProgressTitle.textContent = DRILL_LABELS[state.drill];
+  if (dom.practiceDailyLabel) dom.practiceDailyLabel.textContent = `Today ${daily}/5`;
+  if (dom.practiceDailyDots) {
+    const filled = Math.min(5, Math.max(0, daily));
+    dom.practiceDailyDots.innerHTML = Array.from({ length: 5 }, (_, i) =>
+      `<span class="daily-dot${i < filled ? ' filled' : ''}"></span>`
+    ).join('');
+  }
+  if (dom.practiceHudChips) {
+    const chips = [
+      `Level: ${LEVEL_NAMES[state.drillLevel]}`,
+      `Streak ${p.currentStreak}`,
+      `Patterns ${mastered}/${totalPatterns}`,
+      `Best ${p.bestStreak}`
+    ];
+    if (retryCount > 0) chips.push(`${retryCount} to retry`);
+    dom.practiceHudChips.innerHTML = chips.map((c) => `<span class="hud-chip">${escapeHtml(c)}</span>`).join('');
+  }
   dom.practiceProgressText.textContent = `${LEVEL_NAMES[state.drillLevel]} · Streak ${p.currentStreak} · ${p.solved} solved · Today ${daily}/5 · Patterns ${mastered}/${totalPatterns}${retryTag} · Best ${p.bestStreak}`;
+}
+
+function updateOpeningTag(announce = true) {
+  if (!dom.openingTag) return;
+  if (state.mode === 'practice' || state.mistakeReview || !state.chess) {
+    state.openingName = null;
+    dom.openingTag.hidden = true;
+    dom.openingTag.textContent = '';
+    return;
+  }
+  const hit = matchOpening(state.chess.history());
+  if (!hit) {
+    state.openingName = null;
+    dom.openingTag.hidden = true;
+    dom.openingTag.textContent = '';
+    return;
+  }
+  dom.openingTag.textContent = hit.name;
+  dom.openingTag.hidden = false;
+  if (hit.name !== state.openingName) {
+    state.openingName = hit.name;
+    if (announce) {
+      addBubble({ tier: 'info', title: `Opening · ${hit.name}`, text: hit.tip });
+    }
+  }
+}
+
+let savedMistakes = loadMistakes();
+
+function renderMistakesBar() {
+  if (!dom.mistakesBar || !dom.btnReviewMistakes) return;
+  const show = savedMistakes.length > 0 && !state.mistakeReview;
+  dom.mistakesBar.hidden = !show;
+  if (show) {
+    dom.btnReviewMistakes.textContent = `Review mistakes (${savedMistakes.length})`;
+  }
 }
 
 /* ========================================================================== */
@@ -722,6 +831,7 @@ function formatMd(s) {
 
 function isHumanTurn() {
   if (state.gameOver) return false;
+  if (state.mistakeReview) return !state.mistakeReview.solved && !state.busy;
   if (state.mode === 'human') return true;
   if (state.mode === 'practice') return !state.solved && !state.busy;
   return state.chess.turn() === state.playerColor;
@@ -776,6 +886,7 @@ function clearSelection() {
 }
 
 async function attemptMove(from, to, promotion) {
+  if (state.mistakeReview && state.mistakeReview.solved) return;
   if (state.mode === 'practice' && state.solved) return;
 
   const legal = state.chess.moves({ square: from, verbose: true });
@@ -833,10 +944,16 @@ if (state.chess.isCheck() && !state.chess.isGameOver()) {
   }
 
   // ---- post-move work ----
+  if (state.mistakeReview) {
+    judgeMistakeReviewMove(move, fenBefore);
+    return;
+  }
   if (state.mode === 'practice') {
     judgePuzzleMove(move, fenBefore);
     return;
   }
+
+  updateOpeningTag(true);
 
   if (state.chess.isGameOver()) {
     finishGame();
@@ -1113,6 +1230,18 @@ async function coachReviewPlayedMove(move, fenBefore) {
       drawMoveArrow();
 
       if (state.mode === 'computer' && move.color === state.playerColor) {
+        if (details.betterMove?.from && details.betterMove?.to) {
+          savedMistakes = saveMistakes(recordMistake(savedMistakes, {
+            fenBefore,
+            color: move.color,
+            playedSan: move.san,
+            betterMove: details.betterMove,
+            loss,
+            moveNumber: Math.ceil(ply / 2),
+            text: msg.text
+          }));
+          renderMistakesBar();
+        }
         action = {
           label: 'Undo & try again',
           onClick: () => undo()
@@ -1237,6 +1366,7 @@ function applyComputerMove(move) {
 
   played.captured ? sfx.capture() : sfx.move();
   renderAll();
+  updateOpeningTag(true);
   board3d?.animateMove({ 
     from: played.from, 
     to: played.to, 
@@ -1419,8 +1549,12 @@ function newGame() {
   state.gameOver = false;
   state.history = [];
   state.gameReviews = [];
+  state.openingName = null;
+  state.mistakeReview = null;
+  if (dom.openingTag) { dom.openingTag.hidden = true; dom.openingTag.textContent = ''; }
   if (dom.resultMoments) { dom.resultMoments.innerHTML = ''; dom.resultMoments.hidden = true; }
   state.solved = false;
+  dom.btnNextPuzzle.textContent = 'Next Puzzle';
   dom.btnNextPuzzle.hidden = true;
   state.misses = 0;
   clearTimeout(state.puzzleTimer);
@@ -1438,6 +1572,7 @@ state.busy = false;
   showBanner('');
   renderPuzzlePrompt();
   renderPracticeProgress();
+  renderMistakesBar();
 
   if (state.mode === 'practice') {
     newPuzzle();
@@ -1505,8 +1640,13 @@ function bumpStreak(delta) {
 }
 
 function newPuzzle() {
+  state.mistakeReview = null;
+  state.openingName = null;
+  if (dom.openingTag) { dom.openingTag.hidden = true; dom.openingTag.textContent = ''; }
+  dom.btnNextPuzzle.textContent = 'Next Puzzle';
   dom.btnNextPuzzle.hidden = true;
   state.coachArrow = null;
+  renderMistakesBar();
   const prog = drillProgress();
   if (prog && prog.currentLevel) {
     state.drillLevel = prog.currentLevel;
@@ -1672,6 +1812,139 @@ function revealPuzzleSolution() {
   }
 }
 
+function startMistakeReview() {
+  if (!savedMistakes.length) return;
+  state.generation += 1;
+  clearTimeout(state.puzzleTimer);
+  closeDialog(dom.resultDialog);
+  closeDialog(dom.promotionDialog);
+  state.mistakeReview = {
+    items: savedMistakes.map((m) => ({ ...m, betterMove: { ...m.betterMove } })),
+    index: 0,
+    misses: 0,
+    solved: false
+  };
+  loadMistakeReviewItem();
+}
+
+function loadMistakeReviewItem() {
+  const mr = state.mistakeReview;
+  if (!mr) return;
+  const item = mr.items[mr.index];
+  if (!item) {
+    state.mistakeReview = null;
+    newGame();
+    return;
+  }
+  mr.misses = 0;
+  mr.solved = false;
+  state.chess = new state.Chess(item.fenBefore);
+  state.selected = null;
+  state.legalTargets = [];
+  state.lastMove = null;
+  state.hint = null;
+  state.coachArrow = null;
+  state.history = [];
+  state.gameOver = false;
+  setBusy(false);
+  state.openingName = null;
+  state.flipped = item.color === 'b';
+  cacheEval(null, 0);
+  if (dom.openingTag) { dom.openingTag.hidden = true; dom.openingTag.textContent = ''; }
+  dom.btnNextPuzzle.textContent = 'Next Puzzle';
+  dom.btnNextPuzzle.hidden = true;
+  showBanner('');
+  dom.coachFeed.innerHTML = '';
+  const promptText = item.playedSan
+    ? `Earlier you played **${item.playedSan}** here. Can you find a stronger move?`
+    : 'Can you find a stronger move here?';
+  addBubble({
+    tier: 'info',
+    title: `Mistake ${mr.index + 1} of ${mr.items.length} · Move ${item.moveNumber}`,
+    text: promptText
+  });
+  renderMistakesBar();
+  renderAll();
+}
+
+function judgeMistakeReviewMove(move) {
+  const mr = state.mistakeReview;
+  if (!mr) return;
+  const item = mr.items[mr.index];
+  if (!item) return;
+  const isBetter = move.from === item.betterMove.from && move.to === item.betterMove.to;
+  const isSolved = isBetter || state.chess.isCheckmate();
+  if (isSolved) {
+    mr.solved = true;
+    savedMistakes = saveMistakes(removeMistake(savedMistakes, item.fenBefore));
+    sfx.win();
+    const reason = item.text ? item.text.replace(/\*\*/g, '') : `${move.san} is the stronger move here.`;
+    showBanner('Solved!', 'good');
+    addBubble({ tier: 'success', title: 'Great fix!', move: move.san, text: reason });
+    dom.btnNextPuzzle.textContent = mr.index + 1 < mr.items.length ? 'Next Mistake' : 'Finish Review';
+    dom.btnNextPuzzle.hidden = false;
+    renderAll();
+    return;
+  }
+
+  mr.misses += 1;
+  state.chess.undo();
+  state.history.pop();
+  state.lastMove = null;
+
+  if (mr.misses >= 2) {
+    mr.solved = true;
+    state.hint = { from: item.betterMove.from, to: item.betterMove.to };
+    state.coachArrow = { from: item.betterMove.from, to: item.betterMove.to };
+    const reason = item.text ? item.text.replace(/\*\*/g, '') : '';
+    showBanner(`Try ${item.betterMove.san}`, 'check');
+    addBubble({
+      tier: 'info',
+      title: 'Best idea',
+      move: item.betterMove.san,
+      text: `The stronger move here was **${item.betterMove.san}**.${reason ? ' ' + reason : ''}`
+    });
+    dom.btnNextPuzzle.textContent = mr.index + 1 < mr.items.length ? 'Next Mistake' : 'Finish Review';
+    dom.btnNextPuzzle.hidden = false;
+  } else if (item.playedSan && move.san === item.playedSan) {
+    showBanner('Try again', 'check');
+    addBubble({
+      tier: 'info',
+      title: 'Same move as before',
+      text: `You tried **${item.playedSan}** again — that was the mistake in your game! Look for a safer or stronger move, or press Hint.`
+    });
+  } else {
+    showBanner('Try again', 'check');
+    addBubble({
+      tier: 'info',
+      title: 'Not quite',
+      text: `**${move.san}** isn't quite the strongest try. Take another look — or press Hint!`
+    });
+  }
+  renderAll();
+}
+
+function advanceMistakeReview() {
+  const mr = state.mistakeReview;
+  if (!mr) return;
+  mr.index += 1;
+  if (mr.index >= mr.items.length) {
+    state.mistakeReview = null;
+    dom.btnNextPuzzle.textContent = 'Next Puzzle';
+    newGame();
+    addBubble({
+      tier: 'success',
+      title: 'Review complete',
+      text: savedMistakes.length
+        ? `Nice work! You still have ${savedMistakes.length} mistake${savedMistakes.length === 1 ? '' : 's'} left to review anytime.`
+        : 'Awesome! You cleared all your saved mistakes.'
+    });
+    renderMistakesBar();
+    return;
+  }
+  loadMistakeReviewItem();
+}
+
 function undo() {
   if (state.busy || state.history.length === 0) return;
 
@@ -1696,6 +1969,7 @@ function undo() {
 
   // If after undoing it is still the computer's turn, let it move.
   renderAll();
+  updateOpeningTag(false);
   addBubble({ tier: 'info', text: 'Undone! Take another look and try a different idea.' });
 
   if (state.mode === 'computer' && state.chess.turn() !== state.playerColor && !state.gameOver) {
@@ -1725,6 +1999,22 @@ function resign() {
 
 async function hint() {
   if (!isHumanTurn() || state.busy || state.gameOver) return;
+  if (state.mistakeReview) {
+    const item = state.mistakeReview.items[state.mistakeReview.index];
+    if (!item || state.mistakeReview.solved) return;
+    const bm = item.betterMove;
+    state.hint = { from: bm.from, to: bm.to };
+    state.coachArrow = { from: bm.from, to: bm.to };
+    const details = analyzeHintMove(state.Chess, state.chess.fen(), bm);
+    addBubble({
+      tier: 'info',
+      title: 'Hint',
+      move: bm.san,
+      text: describeHint({ san: bm.san, from: bm.from, to: bm.to, tier: 'best', details })
+    });
+    renderBoard();
+    return;
+  }
   if (state.mode === 'practice') {
     const p = state.puzzle;
     if (!p) return;
@@ -2012,7 +2302,11 @@ async function boot() {
   dom.btnNew.addEventListener('click', newGame);
   dom.btnUndo.addEventListener('click', undo);
   dom.btnHint.addEventListener('click', hint);
-  dom.btnNextPuzzle.addEventListener('click', newPuzzle);
+  dom.btnNextPuzzle.addEventListener('click', () => {
+    if (state.mistakeReview) advanceMistakeReview();
+    else newPuzzle();
+  });
+  dom.btnReviewMistakes?.addEventListener('click', startMistakeReview);
   dom.btnResetPractice.addEventListener('click', () => {
     if (!confirm('Reset Practice progress for both drills?')) return;
     practiceProgress.drills = { 'free-piece': emptyPracticeDrill(), 'mate-one': emptyPracticeDrill() };

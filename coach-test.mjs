@@ -11,6 +11,8 @@
 
 import { TIERS, classify, describeMove, describeHint, openingTip, resetCoachMemory } from './assets/src/coach.js';
 import { analyzeMoveForCoach, analyzeHintMove } from './assets/src/coach-analysis.js';
+import { matchOpening } from './assets/src/openings.js';
+import { MISTAKES_STORAGE_KEY, loadMistakes, saveMistakes, recordMistake, removeMistake, clearMistakes } from './assets/src/mistakes.js';
 import { Chess } from './assets/vendor/chess.js';
 
 let failures = 0;
@@ -259,6 +261,67 @@ const SPECIAL = { wasCapture: true };
   check('analyzeHintMove detects royal fork', hd.wasFork && hd.forkTargets.length === 2, JSON.stringify(hd));
   const hintMsg = describeHint({ san: 'Nc7+', from: 'b5', to: 'c7', tier: 'best', details: hd });
   check('rich describeHint explains the fork', /fork/i.test(hintMsg) && /king/i.test(hintMsg), hintMsg);
+}
+
+/* ---- 15. opening recognition (deepest prefix wins) ---- */
+{
+  const italian = matchOpening(['e4', 'e5', 'Nf3', 'Nc6', 'Bc4']);
+  check('Italian Game recognized', italian?.name === 'Italian Game' && italian.depth === 5, JSON.stringify(italian));
+  const giuoco = matchOpening(['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5', 'd3']);
+  check('deepest prefix Giuoco Piano beats Italian Game', giuoco?.name === 'Giuoco Piano' && giuoco.depth === 6, JSON.stringify(giuoco));
+  const sicilian = matchOpening(['e4', 'c5']);
+  check('Sicilian Defense recognized', sicilian?.name === 'Sicilian Defense', JSON.stringify(sicilian));
+  const qg = matchOpening(['d4', 'd5', 'c4']);
+  check("Queen's Gambit recognized", qg?.name === "Queen's Gambit", JSON.stringify(qg));
+  check('unknown opening returns null', matchOpening(['h4', 'a5']) === null);
+  check('empty move list returns null', matchOpening([]) === null);
+}
+
+/* ---- 16. mistakes persistence (dedup, cap at 10, remove, clear) ---- */
+{
+  const prevLS = globalThis.localStorage;
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); }
+  };
+  try {
+    let list = clearMistakes();
+    check('clearMistakes empties storage', loadMistakes().length === 0 && !store.get(MISTAKES_STORAGE_KEY)?.includes('fenBefore'));
+    for (let i = 1; i <= 12; i++) {
+      list = recordMistake(list, {
+        fenBefore: `fen-${i}`,
+        color: 'w',
+        playedSan: `h${i}`,
+        betterMove: { from: 'e2', to: 'e4', san: 'e4' },
+        loss: 400 + i,
+        moveNumber: i,
+        text: `Mistake ${i}`
+      });
+    }
+    check('recordMistake caps list at 10 newest entries', list.length === 10 && list[0].fenBefore === 'fen-12' && list[9].fenBefore === 'fen-3', `${list.length}, first=${list[0]?.fenBefore}`);
+    list = recordMistake(list, {
+      fenBefore: 'fen-5',
+      color: 'w',
+      playedSan: 'g4',
+      betterMove: { from: 'd2', to: 'd4', san: 'd4' },
+      loss: 700,
+      moveNumber: 5,
+      text: 'Updated mistake 5'
+    });
+    check('recordMistake deduplicates by fenBefore and moves newest to front', list.length === 10 && list[0].fenBefore === 'fen-5' && list[0].betterMove.san === 'd4', JSON.stringify(list[0]));
+    saveMistakes(list);
+    const reloaded = loadMistakes();
+    check('saveMistakes/loadMistakes round-trips through localStorage', reloaded.length === 10 && reloaded[0].fenBefore === 'fen-5', `${reloaded.length}`);
+    const removed = removeMistake(reloaded, 'fen-5');
+    check('removeMistake drops matching fenBefore', removed.length === 9 && !removed.some((m) => m.fenBefore === 'fen-5'));
+    clearMistakes();
+    check('clearMistakes leaves zero entries', loadMistakes().length === 0);
+  } finally {
+    if (prevLS === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLS;
+  }
 }
 
 console.log('\n========================================');

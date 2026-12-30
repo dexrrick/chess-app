@@ -39,11 +39,13 @@
         <span class="player-dot" aria-hidden="true"></span>
         <span class="player-name" id="player-top-name">Computer</span>
         <span class="player-captures" id="player-top-captures" aria-label="Pieces captured by this player"></span>
+        <span class="player-advantage" id="player-top-advantage" hidden></span>
       </div>
       <div class="player-card" id="player-bottom">
         <span class="player-dot" aria-hidden="true"></span>
         <span class="player-name" id="player-bottom-name">You</span>
         <span class="player-captures" id="player-bottom-captures" aria-label="Pieces captured by this player"></span>
+        <span class="player-advantage" id="player-bottom-advantage" hidden></span>
       </div>
     </div>
 
@@ -86,9 +88,17 @@
     <!-- Practice drill prompt (hidden except in Practice mode) -->
     <p id="puzzle-prompt" class="puzzle-prompt" hidden></p>
     <button type="button" id="btn-next-puzzle" class="btn btn-primary" hidden>Next Puzzle</button>
-    <section id="practice-progress" class="puzzle-prompt" hidden aria-live="polite">
-      <strong id="practice-progress-title"></strong><span id="practice-progress-text"></span>
-      <button type="button" id="btn-reset-practice" class="btn">Reset progress</button>
+    <section id="practice-progress" class="practice-hud" hidden aria-live="polite">
+      <div class="practice-hud-top">
+        <strong id="practice-progress-title" class="practice-hud-title"></strong>
+        <span id="practice-daily-wrap" class="practice-daily">
+          <span id="practice-daily-label"></span>
+          <span id="practice-daily-dots" class="daily-dots" aria-hidden="true"></span>
+        </span>
+        <button type="button" id="btn-reset-practice" class="btn practice-reset-btn">Reset</button>
+      </div>
+      <div id="practice-hud-chips" class="practice-hud-chips"></div>
+      <span id="practice-progress-text" class="sr-only"></span>
     </section>
 
     <!-- Primary actions -->
@@ -114,6 +124,7 @@
     <section class="panel-card coach-card" aria-labelledby="coach-heading">
       <h2 id="coach-heading" class="panel-heading">
         <span aria-hidden="true">&#9822;</span> Coach
+        <span id="opening-tag" class="opening-tag" hidden></span>
       </h2>
       <div id="coach-feed" class="coach-feed" role="log" aria-live="polite" aria-relevant="additions">
         <!-- messages injected here -->
@@ -126,6 +137,9 @@
         <div class="eval-meter" role="group" aria-label="Position evaluation">
           <div class="eval-track" aria-hidden="true"><div class="eval-fill" id="eval-fill"></div></div>
           <span class="eval-label" id="eval-label">Even game</span>
+        </div>
+        <div class="coach-footer-actions" id="mistakes-bar" hidden>
+          <button type="button" id="btn-review-mistakes" class="btn btn-inline"></button>
         </div>
       </div>
     </section>
@@ -154,7 +168,7 @@
 
       <fieldset class="field-group" id="difficulty-group">
         <legend>How tough should the computer be?</legend>
-        <div class="segmented segmented-vertical" role="radiogroup" aria-label="Difficulty">
+        <div class="segmented segmented-grid" role="radiogroup" aria-label="Difficulty">
           <label class="seg">
             <input type="radio" name="difficulty" value="beginner" checked />
             <span><strong>Beginner</strong><small>Just learning</small></span>
