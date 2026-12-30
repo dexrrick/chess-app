@@ -449,12 +449,6 @@ function renderBoard() {
       el.insertAdjacentHTML('beforeend', wantedSvg);
       const svg = el.querySelector('.piece');
       svg.dataset.pieceKey = `${piece.color}${piece.type}`;
-      if (state.animations) {
-        svg.animate(
-          [{ transform: 'scale(0.82)' }, { transform: 'scale(1)' }],
-          { duration: 140, easing: 'ease-out' }
-        );
-      }
     }
 
     // ----- labels -----
@@ -497,6 +491,47 @@ function renderBoard() {
     // Roving tabindex for keyboard users.
     el.tabIndex = state.cursor === name ? 0 : -1;
   });
+}
+
+function animateMove2D(move) {
+  if (!state.animations || !move || !move.from || !move.to) return;
+  if (document.documentElement.dataset.viewMode === '3d') return;
+
+  const pairs = [{ from: move.from, to: move.to }];
+  const isCastling = move.flags?.includes('k') || move.flags?.includes('q') ||
+    (move.piece === 'k' && Math.abs(move.to.charCodeAt(0) - move.from.charCodeAt(0)) === 2);
+  if (isCastling) {
+    if (move.to === 'g1') pairs.push({ from: 'h1', to: 'f1' });
+    else if (move.to === 'c1') pairs.push({ from: 'a1', to: 'd1' });
+    else if (move.to === 'g8') pairs.push({ from: 'h8', to: 'f8' });
+    else if (move.to === 'c8') pairs.push({ from: 'a8', to: 'd8' });
+  }
+
+  for (const { from, to } of pairs) {
+    const fromEl = squareEl(from);
+    const toEl = squareEl(to);
+    const pieceEl = toEl?.querySelector('.piece');
+    if (!fromEl || !toEl || !pieceEl || typeof pieceEl.animate !== 'function') continue;
+
+    const fromRect = fromEl.getBoundingClientRect();
+    const toRect = toEl.getBoundingClientRect();
+    const dx = fromRect.left - toRect.left;
+    const dy = fromRect.top - toRect.top;
+    if (dx === 0 && dy === 0) continue;
+
+    const offsetY = pieceEl.classList.contains('piece-w') ? '-5%' : '0px';
+    pieceEl.getAnimations?.().forEach((a) => a.cancel());
+    toEl.classList.add('animating-to');
+    const anim = pieceEl.animate(
+      [
+        { transform: `translate(${dx}px, ${dy}px) translateY(${offsetY})` },
+        { transform: `translate(0px, 0px) translateY(${offsetY})` }
+      ],
+      { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+    );
+    anim.onfinish = () => toEl.classList.remove('animating-to');
+    anim.oncancel = () => toEl.classList.remove('animating-to');
+  }
 }
 
 function findKing(board, color) {
@@ -928,6 +963,7 @@ async function attemptMove(from, to, promotion) {
 
   move.captured ? sfx.capture() : sfx.move();
   renderAll();
+  animateMove2D(move);
   board3d?.animateMove({ 
     from: move.from, 
     to: move.to, 
@@ -981,6 +1017,11 @@ if (state.chess.isCheck() && !state.chess.isGameOver()) {
     if (isStale(generation)) return;
   } else {
     scheduleEvalRefresh();
+  }
+
+  if (state.mode === 'human' && state.autoFlip && state.animations && !state.coachOn) {
+    await new Promise((r) => setTimeout(r, 240));
+    if (isStale(generation)) return;
   }
 
   if (state.mode === 'human' && state.autoFlip) {
@@ -1366,6 +1407,7 @@ function applyComputerMove(move) {
 
   played.captured ? sfx.capture() : sfx.move();
   renderAll();
+  animateMove2D(played);
   updateOpeningTag(true);
   board3d?.animateMove({ 
     from: played.from, 
@@ -1794,6 +1836,7 @@ function revealPuzzleSolution() {
     state.solved = true;
     showBanner('Here is how!', 'good');
     renderAll();
+    animateMove2D(m);
     board3d?.animateMove({
       from: m.from,
       to: m.to,

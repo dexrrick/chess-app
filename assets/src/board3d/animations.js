@@ -122,11 +122,6 @@ export function animatePieceMove(pieceMesh, targetPos, options = {}) {
       }
       posAnim.setKeys(keys);
       
-      // Add easing function for extra smoothness
-      const easingFunction = new BABYLON.CubicEase();
-      easingFunction.setEasingMode(BABYLON.EasingFunction.EASINGMODE_EASEINOUT);
-      posAnim.setEasingFunction(easingFunction);
-      
       animGroup.addTargetedAnimation(posAnim, pieceMesh);
       
       // Rotation animation
@@ -155,9 +150,6 @@ export function animatePieceMove(pieceMesh, targetPos, options = {}) {
           }
         }
         rotAnim.setKeys(rotKeys);
-        const rotEase = new BABYLON.SineEase();
-        rotEase.setEasingMode(BABYLON.EasingFunction.EASINGMODE_EASEINOUT);
-        rotAnim.setEasingFunction(rotEase);
         animGroup.addTargetedAnimation(rotAnim, pieceMesh);
       }
       
@@ -203,6 +195,7 @@ export function animatePieceMove(pieceMesh, targetPos, options = {}) {
             onComplete();
           } catch {}
         }
+        try { animGroup.dispose(); } catch {}
         resolve();
       });
       

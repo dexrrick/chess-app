@@ -347,6 +347,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; colo
   outline-offset: -4px;
 }
 .square.dark { background: var(--sq-dark); }
+.square.animating-to { z-index: 6; }
 
 /* Piece glyph */
 .square .piece {
