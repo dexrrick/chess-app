@@ -11,7 +11,7 @@
 
 import { pieceSvg, PIECE_NAMES, PIECE_VALUES } from './src/pieces.js';
 import { Engine, DIFFICULTIES, sleep } from './src/engine.js';
-import { classify, describeMove, describeHint, openingTip, evalText, phaseOf, materialCount, resetCoachMemory } from './src/coach.js';
+import { classify, describeMove, describeHint, formatBetterSuggestion, openingTip, evalText, phaseOf, materialCount, resetCoachMemory } from './src/coach.js';
 import { matchOpening } from './src/openings.js';
 import { loadMistakes, saveMistakes, recordMistake, removeMistake } from './src/mistakes.js';
 import { analyzeMoveForCoach, analyzeHintMove } from './src/coach-analysis.js';
@@ -820,7 +820,7 @@ function renderMistakesBar() {
 /*  Coach feed                                                                */
 /* ========================================================================== */
 
-function addBubble({ tier = 'info', title = '', text = '', move = '', action = null }) {
+function addBubble({ tier = 'info', title = '', text = '', move = '', action = null, actions = null }) {
   if (!state.coachOn && tier !== 'info') return;
   const div = document.createElement('div');
   div.className = `bubble tier-${tier}`;
@@ -829,18 +829,22 @@ function addBubble({ tier = 'info', title = '', text = '', move = '', action = n
   if (move) html += `<span class="bubble-move">${escapeHtml(move)}</span><br>`;
   html += `<span class="bubble-body">${formatMd(text)}</span>`;
   div.innerHTML = html;
-  if (action && action.label && typeof action.onClick === 'function') {
+  const actionList = Array.isArray(actions) ? actions.filter((a) => a && a.label && typeof a.onClick === 'function')
+    : (action && action.label && typeof action.onClick === 'function' ? [action] : []);
+  if (actionList.length > 0) {
     const actWrap = document.createElement('div');
     actWrap.className = 'bubble-actions';
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'btn btn-inline';
-    btn.textContent = action.label;
-    btn.addEventListener('click', () => {
-      btn.disabled = true;
-      action.onClick();
-    });
-    actWrap.appendChild(btn);
+    for (const act of actionList) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-inline';
+      btn.textContent = act.label;
+      btn.addEventListener('click', () => {
+        btn.disabled = true;
+        act.onClick(div, btn);
+      });
+      actWrap.appendChild(btn);
+    }
     div.appendChild(actWrap);
   }
   dom.coachFeed.appendChild(div);
@@ -1239,7 +1243,8 @@ async function coachReviewPlayedMove(move, fenBefore) {
       san: move.san,
       color: move.color,
       details,
-      loss
+      loss,
+      revealBetter: false
     });
 
     const ply = state.history.length;
@@ -1255,7 +1260,7 @@ async function coachReviewPlayedMove(move, fenBefore) {
       betterMove: details.betterMove || null
     });
 
-    let action = null;
+    const actions = [];
     if (tier === 'blunder' || tier === 'mistake') {
       if (details.movedIntoDanger?.attackerSquare) {
         state.coachArrow = { from: details.movedIntoDanger.attackerSquare, to: details.to };
@@ -1263,8 +1268,6 @@ async function coachReviewPlayedMove(move, fenBefore) {
         state.coachArrow = { from: details.leftHanging.attackerSquare, to: details.leftHanging.square };
       } else if (details.ignoredThreat?.attackerSquare) {
         state.coachArrow = { from: details.ignoredThreat.attackerSquare, to: details.ignoredThreat.square };
-      } else if (details.betterMove?.from && details.betterMove?.to) {
-        state.coachArrow = { from: details.betterMove.from, to: details.betterMove.to };
       } else {
         state.coachArrow = null;
       }
@@ -1283,14 +1286,36 @@ async function coachReviewPlayedMove(move, fenBefore) {
           }));
           renderMistakesBar();
         }
-        action = {
+        actions.push({
           label: 'Undo & try again',
           onClick: () => undo()
-        };
+        });
       }
     } else if (details.wasFork || details.wasPin || details.wasSkewer) {
       state.coachArrow = null;
       drawMoveArrow();
+    }
+
+    if (tier === 'blunder' || tier === 'mistake' || tier === 'inaccuracy') {
+      const revealTarget = details.betterMove?.san
+        ? details.betterMove
+        : (details.missedMateInOne ? { kind: 'mate', san: details.missedMateInOne } : null);
+      if (revealTarget) {
+        actions.push({
+          label: 'Show best move',
+          onClick: (bubbleEl) => {
+            const reveal = document.createElement('div');
+            reveal.className = 'bubble-reveal';
+            reveal.innerHTML = `<strong>Best idea:</strong> ${formatMd(formatBetterSuggestion(revealTarget))}`;
+            bubbleEl.appendChild(reveal);
+            dom.coachFeed.scrollTop = dom.coachFeed.scrollHeight;
+            if (revealTarget.from && revealTarget.to && state.chess.fen() === fenBefore) {
+              state.coachArrow = { from: revealTarget.from, to: revealTarget.to };
+              drawMoveArrow();
+            }
+          }
+        });
+      }
     }
 
     addBubble({
@@ -1298,7 +1323,7 @@ async function coachReviewPlayedMove(move, fenBefore) {
       title: `${msg.label} — ${colorName(move.color)}`,
       move: move.san,
       text: msg.text,
-      action
+      actions
     });
   } catch {
     // Never let coaching break the game.

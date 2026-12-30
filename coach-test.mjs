@@ -9,7 +9,7 @@
  * tier.
  */
 
-import { TIERS, classify, describeMove, describeHint, openingTip, resetCoachMemory } from './assets/src/coach.js';
+import { TIERS, classify, describeMove, describeHint, formatBetterSuggestion, openingTip, resetCoachMemory } from './assets/src/coach.js';
 import { analyzeMoveForCoach, analyzeHintMove } from './assets/src/coach-analysis.js';
 import { matchOpening } from './assets/src/openings.js';
 import { MISTAKES_STORAGE_KEY, loadMistakes, saveMistakes, recordMistake, removeMistake, clearMistakes } from './assets/src/mistakes.js';
@@ -322,6 +322,54 @@ const SPECIAL = { wasCapture: true };
     if (prevLS === undefined) delete globalThis.localStorage;
     else globalThis.localStorage = prevLS;
   }
+}
+
+/* ---- 17. non-spoiler revealBetter: false & formatBetterSuggestion ---- */
+{
+  const dangerMsg = describeMove({
+    tier: 'blunder',
+    san: 'Qh5',
+    color: 'w',
+    loss: 900,
+    revealBetter: false,
+    details: {
+      piece: 'q',
+      to: 'h5',
+      movedIntoDanger: { attackerPiece: 'p', attackerSquare: 'g6', isFree: true },
+      betterMove: { from: 'g1', to: 'f3', san: 'Nf3', kind: 'develop', piece: 'n' }
+    }
+  });
+  check('non-spoiler movedIntoDanger explains danger without naming Nf3',
+    /pawn on g6/i.test(dangerMsg.text) && !/Nf3/.test(dangerMsg.text), dangerMsg.text);
+
+  const mateMsg = describeMove({
+    tier: 'blunder',
+    san: 'Nc3',
+    color: 'w',
+    loss: 2000,
+    revealBetter: false,
+    details: { missedMateInOne: 'Qxf7#' }
+  });
+  check('non-spoiler missed mate gives checkmate-in-one clue without naming Qxf7#',
+    /checkmate in one/i.test(mateMsg.text) && !/Qxf7#/.test(mateMsg.text), mateMsg.text);
+
+  const freeCapMsg = describeMove({
+    tier: 'blunder',
+    san: 'g3',
+    color: 'w',
+    loss: 500,
+    revealBetter: false,
+    details: {
+      betterMove: { from: 'b5', to: 'a6', san: 'bxa6', kind: 'free-capture', capturedPiece: 'r', targetSquare: 'a6' }
+    }
+  });
+  check('non-spoiler free capture gives clue without naming bxa6',
+    /unguarded enemy piece/i.test(freeCapMsg.text) && !/bxa6/.test(freeCapMsg.text), freeCapMsg.text);
+
+  const reveal = formatBetterSuggestion({
+    from: 'b5', to: 'a6', san: 'bxa6', kind: 'free-capture', capturedPiece: 'r', targetSquare: 'a6'
+  });
+  check('formatBetterSuggestion reveals bxa6 when explicitly requested', /bxa6/.test(reveal), reveal);
 }
 
 console.log('\n========================================');

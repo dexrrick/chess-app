@@ -141,7 +141,7 @@ function formatTargets(targets) {
   return `${aLabel} and ${bLabel}`;
 }
 
-function formatBetterSuggestion(better) {
+export function formatBetterSuggestion(better) {
   if (!better || !better.san) return '';
   switch (better.kind) {
     case 'mate':
@@ -164,6 +164,32 @@ function formatBetterSuggestion(better) {
       return `Bringing out your ${pName(better.piece)} with **${better.san}** was stronger.`;
     default:
       return `**${better.san}** was the strongest option here.`;
+  }
+}
+
+function formatBetterClue(better) {
+  if (!better) return 'There was a stronger move available — scan checks, captures, and threats.';
+  switch (better.kind) {
+    case 'mate':
+      return 'You had checkmate in one move right there — scan every check!';
+    case 'free-capture':
+      return 'There was an unguarded enemy piece you could capture for free.';
+    case 'winning-trade':
+      return 'There was a winning trade waiting on the board.';
+    case 'fork':
+      return 'You had a chance to fork two enemy pieces at once.';
+    case 'save-piece':
+      return `There was a way to save your ${pName(better.savedPiece)} on ${better.targetSquare}.`;
+    case 'castle':
+      return 'Castling to tuck your king away safely was a stronger plan.';
+    case 'promotion':
+      return 'You had a chance to promote your pawn right away!';
+    case 'passed-pawn':
+      return 'Pushing your passed pawn was stronger here.';
+    case 'develop':
+      return 'Bringing out an undeveloped piece was stronger here.';
+    default:
+      return 'There was a stronger move available — scan checks, captures, and threats.';
   }
 }
 
@@ -197,7 +223,8 @@ export function describeMove(ctx) {
     tier,
     san,
     color,          // 'w' | 'b'
-    details = {}
+    details = {},
+    revealBetter = true
   } = ctx;
 
   const opener = pickFresh(`opener:${tier}`, OPENERS[tier] || OPENERS.good);
@@ -213,7 +240,9 @@ export function describeMove(ctx) {
     if (details.allowsMateInOne) {
       reasons.push(`that opens up checkmate in one with **${details.allowsMateInOne}**. Always check your king's escape squares first.`);
     } else if (details.missedMateInOne) {
-      reasons.push(`you had checkmate in one right there with **${details.missedMateInOne}**! Always scan every check before moving.`);
+      reasons.push(revealBetter
+        ? `you had checkmate in one right there with **${details.missedMateInOne}**! Always scan every check before moving.`
+        : 'you had checkmate in one right there! Always scan every check before moving.');
     } else if (details.movedIntoDanger) {
       const md = details.movedIntoDanger;
       const attackerDesc = md.attackerPiece && md.attackerSquare
@@ -224,42 +253,42 @@ export function describeMove(ctx) {
       } else {
         reasons.push(`${attackerDesc} can capture your ${piece} on ${to} and win material.`);
       }
-      if (better && better.san) reasons.push(formatBetterSuggestion(better));
+      if (revealBetter && better && better.san) reasons.push(formatBetterSuggestion(better));
     } else if (details.captureType === 'losing-trade') {
       const cap = pName(details.capturedPiece);
       const reply = details.refutationSan ? ` with **${details.refutationSan}**` : '';
       reasons.push(`trading your ${piece} for a ${cap} loses material — they can recapture${reply}.`);
-      if (better && better.san) reasons.push(formatBetterSuggestion(better));
+      if (revealBetter && better && better.san) reasons.push(formatBetterSuggestion(better));
     } else if (details.ignoredThreat) {
       const ig = details.ignoredThreat;
       reasons.push(`your ${pName(ig.piece)} on ${ig.square} was already attacked by their ${pName(ig.attackerPiece)} on ${ig.attackerSquare}.`);
-      if (better && better.san) reasons.push(formatBetterSuggestion(better));
+      if (revealBetter && better && better.san) reasons.push(formatBetterSuggestion(better));
     } else if (details.leftHanging) {
       const lh = details.leftHanging;
       const by = lh.attackerPiece && lh.attackerSquare
         ? `their ${pName(lh.attackerPiece)} on ${lh.attackerSquare}`
         : 'their next move';
       reasons.push(`moving left your ${pName(lh.piece)} on ${lh.square} open to ${by}.`);
-      if (better && better.san) reasons.push(formatBetterSuggestion(better));
+      if (revealBetter && better && better.san) reasons.push(formatBetterSuggestion(better));
     } else if (details.refutationForkTargets && details.refutationSan) {
       reasons.push(`now **${details.refutationSan}** can fork ${formatTargets(details.refutationForkTargets)}!`);
-      if (better && better.san) reasons.push(formatBetterSuggestion(better));
+      if (revealBetter && better && better.san) reasons.push(formatBetterSuggestion(better));
     } else if (details.opponentBestReplyIsCapture && details.hungPiece) {
       const sq = details.hungSquare || to;
       const by = details.refutationAttacker ? ` with their ${pName(details.refutationAttacker)}` : '';
       reasons.push(`your ${pName(details.hungPiece)} on ${sq} is hanging — they can grab it${by}.`);
-      if (better && better.san) reasons.push(formatBetterSuggestion(better));
+      if (revealBetter && better && better.san) reasons.push(formatBetterSuggestion(better));
     } else if (better && (better.kind === 'free-capture' || better.kind === 'winning-trade' || better.kind === 'fork')) {
-      reasons.push(formatBetterSuggestion(better));
+      reasons.push(revealBetter ? formatBetterSuggestion(better) : formatBetterClue(better));
     } else if (details.kingShieldBroken) {
       reasons.push(`pushing that pawn opened up the shield in front of your king.`);
-      if (better && better.san) reasons.push(formatBetterSuggestion(better));
+      if (revealBetter && better && better.san) reasons.push(formatBetterSuggestion(better));
     } else if (details.kingExposed && phase !== 'endgame') {
       reasons.push(`your king is getting caught in the open with very few defenders nearby.`);
-      if (better && better.san) reasons.push(formatBetterSuggestion(better));
+      if (revealBetter && better && better.san) reasons.push(formatBetterSuggestion(better));
     } else {
       if (better && better.san) {
-        reasons.push(formatBetterSuggestion(better));
+        reasons.push(revealBetter ? formatBetterSuggestion(better) : formatBetterClue(better));
       } else {
         const fallbacks = phase === 'endgame'
           ? [
@@ -275,24 +304,26 @@ export function describeMove(ctx) {
     }
   } else if (tier === 'inaccuracy') {
     if (details.missedMateInOne) {
-      reasons.push(`there was actually a mate in one with **${details.missedMateInOne}**!`);
+      reasons.push(revealBetter
+        ? `there was actually a mate in one with **${details.missedMateInOne}**!`
+        : 'there was actually checkmate in one right there — scan every check!');
     } else if (better && (better.kind === 'free-capture' || better.kind === 'winning-trade' || better.kind === 'fork' || better.kind === 'save-piece' || better.kind === 'promotion' || better.kind === 'castle')) {
-      reasons.push(formatBetterSuggestion(better));
+      reasons.push(revealBetter ? formatBetterSuggestion(better) : formatBetterClue(better));
     } else if (details.betterWasCapture) {
       reasons.push('there was a winning capture waiting on the board — scan captures first next time.');
     } else if (details.earlyQueen) {
       reasons.push('bringing the queen out so early can let their minors chase her around. Wake up your knights and bishops first.');
-      if (better && better.san) reasons.push(formatBetterSuggestion(better));
+      if (revealBetter && better && better.san) reasons.push(formatBetterSuggestion(better));
     } else if (details.movedSamePieceTwice) {
       reasons.push(`your ${piece} already moved — try bringing out a fresh piece before moving the same one again.`);
-      if (better && better.san) reasons.push(formatBetterSuggestion(better));
+      if (revealBetter && better && better.san) reasons.push(formatBetterSuggestion(better));
     } else if (details.knightOnRim) {
       reasons.push(`a knight on ${to} reaches fewer squares than one closer to the middle.`);
-      if (better && better.san) reasons.push(formatBetterSuggestion(better));
+      if (revealBetter && better && better.san) reasons.push(formatBetterSuggestion(better));
     } else if (details.kingShieldBroken) {
       reasons.push('that pawn move slightly loosens your king shelter. Keep an eye on their checks.');
-      if (better && better.san) reasons.push(formatBetterSuggestion(better));
-    } else if (better && better.san) {
+      if (revealBetter && better && better.san) reasons.push(formatBetterSuggestion(better));
+    } else if (revealBetter && better && better.san) {
       reasons.push(formatBetterSuggestion(better));
     } else if (phase === 'endgame') {
       reasons.push(pickFresh('inacc:endgame', [
